@@ -1,0 +1,41 @@
+name: EPHS Auto-Update
+on:
+  issue_comment:
+    types: [created]
+permissions:
+  contents: write
+  issues: write
+jobs:
+  apply:
+    if: github.event.issue.number == 1 && startsWith(github.event.comment.body, 'EPHS-APPLY ')
+    runs-on: ubuntu-latest
+    steps:
+      - run: git clone --depth 1 "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" .
+      - uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('fs');
+            const [, ver, sha] = context.payload.comment.body.trim().split(/\s+/);
+            const comments = await github.paginate(github.rest.issues.listComments, {
+              owner: context.repo.owner, repo: context.repo.repo, issue_number: 1, per_page: 100
+            });
+            const chunks = comments
+              .map(c => ({ b: c.body || '' }))
+              .filter(c => c.b.startsWith(`EPHS-DATA ${ver} `))
+              .map(c => {
+                const nl = c.b.indexOf('\n');
+                const idx = parseInt(c.b.slice(0, nl).split(/\s+/)[2].split('/')[0], 10);
+                return { idx, data: c.b.slice(nl + 1).replace(/\s+/g, '') };
+              })
+              .sort((a, b) => a.idx - b.idx);
+            fs.writeFileSync('ephs-update.tar.xz', Buffer.from(chunks.map(c => c.data).join(''), 'base64'));
+            fs.writeFileSync('ephs-update.sha256', `${sha}  ephs-update.tar.xz\n`);
+      - run: |
+          sha256sum -c ephs-update.sha256
+          tar -xJf ephs-update.tar.xz
+          rm -f ephs-update.tar.xz ephs-update.sha256
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -m "Apply EPHS update" || exit 0
+          git push origin main
