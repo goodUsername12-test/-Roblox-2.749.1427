@@ -1,0 +1,26 @@
+Found 182 target strings
+0xa797: TaskSchedulerBackgroundMode
+0x250f79: ScriptContextRemove
+0x254160: ScriptContext.ErrorDetailed: {} (securityLevel={}, messageId={})
+0x255325: ScriptContextMs
+0x26ce92: TaskScheduler as an AsyncTask.
+0x270523: ScriptContextShutdownTimeoutSeconds
+0x2795d6: TaskScheduler Hang Detected getBlockingThreadID={}
+0x279c46: TaskSchedulerJobDeadlineMs
+0x279c61: TaskSchedulerStackBudget64
+0x2985e1: TaskSchedulerThreadMin
+0x2985f8: TaskSchedulerBackgroundCycleRateMs
+0x29861b: TaskSchedulerStackBudget1024
+0x2a36a8: ScriptContextRemove] LoaderFacet::removeScript -- %s
+0x2c9dab: TaskScheduler
+0x2d1669: TaskSchedulerTargetFps
+0x2d16d0: TaskSchedulerJobMaxStackSizeBytes
+0x2e4678: ScriptContextClose
+0x2efe69: TaskSchedulerBlockingShutdownInClients
+0x2efe90: TaskSchedulerDetachArbiters
+0x2f6fea: ScriptContext couldn't be created.
+0x2fb51c: ScriptContext] ParallelLuauWorkQueue::executePendingWork start
+0x2fb5a5: ScriptContext is no longer available
+0x2fb6f2: Running Script "{}"
+0x30dcc4: TaskSchedulerJobInitThreads
+0x30dce0: TaskSchedulerJobInGameThreads
