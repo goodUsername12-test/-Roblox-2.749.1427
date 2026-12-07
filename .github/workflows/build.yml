@@ -1,4 +1,4 @@
-name: Build libephs.so (arm64-v8a)
+name: Build libephs.so & APK (arm64-v8a)
 
 on:
   push:
@@ -12,7 +12,7 @@ jobs:
       - name: Clone repo (SHA-256 compatible)
         run: git clone --depth 1 "https://github.com/${{ github.repository }}.git" .
 
-      - name: Configure & Build
+      - name: Configure & Build libephs.so
         run: |
           cmake -S native -B build \
             -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK_LATEST_HOME/build/cmake/android.toolchain.cmake" \
@@ -21,8 +21,25 @@ jobs:
             -DCMAKE_BUILD_TYPE=Release
           cmake --build build --parallel
 
-      - name: Upload libephs.so
+      - name: Package & Sign APK
+        run: |
+          sudo apt-get update && sudo apt-get install -y patchelf unzip zip
+          mkdir -p apk_work
+          curl -L -o apk_work/base.zip "https://github.com/goodUsername12-test/-Roblox-2.749.1427/releases/download/Roblox/com.roblox.client_2.749.1427-24086_minAPI26.arm64m.zip"
+          unzip -q apk_work/base.zip -d apk_work/unzipped
+          BASE_APK=$(find apk_work/unzipped -name "*.apk" | head -n 1)
+          mkdir -p apk_work/contents
+          unzip -q "$BASE_APK" -d apk_work/contents
+          cp build/libephs.so apk_work/contents/lib/arm64-v8a/libephs.so
+          patchelf --add-needed libephs.so apk_work/contents/lib/arm64-v8a/libroblox.so
+          (cd apk_work/contents && zip -qr ../unsigned.apk .)
+          BUILD_TOOLS=$(ls -d "$ANDROID_HOME/build-tools/"* | sort -V | tail -n 1)
+          "$BUILD_TOOLS/zipalign" -f -p 4 apk_work/unsigned.apk apk_work/aligned.apk
+          keytool -genkey -v -keystore apk_work/debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=EPHS,O=Android,C=US"
+          "$BUILD_TOOLS/apksigner" sign --ks apk_work/debug.keystore --ks-pass pass:android --key-pass pass:android --out ephs-roblox-2.749.1427.apk apk_work/aligned.apk
+
+      - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: libephs-arm64-v8a
-          path: build/libephs.so
+          name: ephs-roblox-2.749.1427-apk
+          path: ephs-roblox-2.749.1427.apk
