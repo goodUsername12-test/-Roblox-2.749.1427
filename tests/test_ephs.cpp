@@ -1,0 +1,229 @@
+#include "ephs/android_storage.hpp"
+#include "ephs/arm64_hook.hpp"
+#include "ephs/config_2_749_1427.hpp"
+#include "ephs/delta_ui.hpp"
+#include "ephs/drawing_renderer.hpp"
+#include "ephs/luau_vm.hpp"
+#include "ephs/stealth_guard.hpp"
+#include "ephs/unc_runtime.hpp"
+
+#include <cstdint>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <string>
+#include <vector>
+
+namespace {
+int g_passed = 0;
+int g_failed = 0;
+
+void check(bool cond, const char* expr, int line) {
+    if (cond) {
+        ++g_passed;
+    } else {
+        ++g_failed;
+        std::cerr << "FAIL [line " << line << "]: " << expr << "\n";
+    }
+}
+#define CHECK(c) check((c), #c, __LINE__)
+}  // namespace
+
+int main() {
+    using namespace ephs;
+
+    // 1. Config & Ground-Truth RVA invariants for Roblox 2.749.1427
+    CHECK(config::kTargetVersion == "2.749.1427");
+    CHECK(!config::kFnTaskSpawnWrapper.is_ready()); // mid-prologue gated until full binary entry confirmed
+    CHECK(!config::kFnLoadstring.is_ready());
+    CHECK(config::kFnLuauCompile.is_ready());
+    CHECK(config::kFnLuauLoadWrapper.is_ready());
+    CHECK(config::kFnScriptContextSpawn.is_ready());
+    CHECK(config::kFnGetExtraSpace.is_ready());
+    CHECK(config::kFnLuaToThread.is_ready());
+    CHECK(config::kFnNativePassInputBatch.is_ready());
+    // Unset offsets must remain explicitly unset (distinguishable from 0) and gated
+    CHECK(!config::kFnLuaPCall.rva.has_value());
+    CHECK(!config::kFnLuaPushCClosureK.rva.has_value());
+    CHECK(!config::kExtraSpaceOffsets.identity.has_value());
+    CHECK(!config::all_live_exec_hooks_verified());
+
+    // 2. AArch64 absolute branch stub encoder/decoder
+    {
+        const std::uintptr_t target = 0x00007abc12345678ULL;
+        auto stub = hook::encode_aarch64_abs_jump(target);
+        std::uintptr_t decoded = 0;
+        CHECK(hook::decode_aarch64_abs_jump(stub.bytes.data(), stub.bytes.size(), decoded));
+        CHECK(decoded == target);
+
+        std::uint8_t bad[16]{};
+        CHECK(!hook::decode_aarch64_abs_jump(bad, sizeof(bad), decoded));
+        CHECK(!hook::decode_aarch64_abs_jump(stub.bytes.data(), 8, decoded));
+    }
+
+    // 3. ELF64 AArch64 header & .text bounds validation
+    {
+        std::uint8_t hdr[64]{};
+        hdr[0] = 0x7F; hdr[1] = 'E'; hdr[2] = 'L'; hdr[3] = 'F';
+        hdr[4] = 2;    // ELFCLASS64
+        hdr[5] = 1;    // little endian
+        hdr[16] = 3;   // ET_DYN
+        hdr[18] = 183; // EM_AARCH64
+        CHECK(stealth::validate_elf64_aarch64_header(hdr, sizeof(hdr)));
+        hdr[18] = 62;  // EM_X86_64 must be rejected
+        CHECK(!stealth::validate_elf64_aarch64_header(hdr, sizeof(hdr)));
+
+        CHECK(stealth::is_rva_in_text(0x023aac00u, config::kElfTextStartRva, config::kElfTextEndRva));
+        CHECK(!stealth::is_rva_in_text(0x00001000u, config::kElfTextStartRva, config::kElfTextEndRva));
+    }
+
+    // 4. UNC Sandboxed Filesystem (write, read, append, list, autoexec, traversal block)
+    {
+        std::error_code ec;
+        auto tmp = std::filesystem::temp_directory_path() / "ephs_unc_test_root";
+        std::filesystem::remove_all(tmp, ec);
+
+        unc::RuntimeBroker broker(tmp);
+        CHECK(broker.fs().is_folder(""));
+        CHECK(broker.fs().make_folder("esp_configs"));
+        CHECK(broker.fs().write_file("esp_configs/main.json", "{\"box\":true}"));
+        CHECK(broker.fs().is_file("esp_configs/main.json"));
+        CHECK(broker.fs().append_file("esp_configs/main.json", "\n"));
+
+        std::string content;
+        CHECK(broker.fs().read_file("esp_configs/main.json", content));
+        CHECK(content == "{\"box\":true}\n");
+
+        auto files = broker.fs().list_files("esp_configs");
+        CHECK(files.size() == 1 && files[0] == "esp_configs/main.json");
+
+        // Security: block path traversal & absolute paths
+        std::filesystem::path bad_p;
+        std::string err;
+        CHECK(!broker.fs().resolve_safe("../../etc/passwd", bad_p, &err));
+        CHECK(!broker.fs().resolve_safe("/data/local/tmp/x", bad_p, &err));
+        CHECK(!broker.fs().delete_folder("", &err));
+
+        // Cleanup files
+        CHECK(broker.fs().delete_file("esp_configs/main.json"));
+        CHECK(!broker.fs().is_file("esp_configs/main.json"));
+        CHECK(broker.fs().delete_folder("esp_configs"));
+
+        std::filesystem::remove_all(tmp, ec);
+    }
+
+    // 5. UNC Crypto, Bytecode validation & Capability Report
+    {
+        std::string enc = unc::base64_encode("EPHS-2.749.1427");
+        CHECK(enc == "RVBIUy0yLjc0OS4xNDI3");
+        auto dec = unc::base64_decode(enc);
+        CHECK(dec.has_value() && *dec == "EPHS-2.749.1427");
+        CHECK(!unc::base64_decode("bad!").has_value());
+
+        // Official NIST SHA-256 test vector for "abc"
+        CHECK(unc::sha256_hex("abc") == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+
+        std::string cipher = unc::xor_stream_cipher("hello", "k1");
+        CHECK(unc::xor_stream_cipher(cipher, "k1") == "hello");
+
+        CHECK(unc::is_plausible_luau_bytecode(std::string("\x05\x00\x01\x02", 4)));
+        CHECK(!unc::is_plausible_luau_bytecode(std::string("\x00err", 4)));
+
+        CHECK(unc::RuntimeBroker::full_unc_manifest().size() >= 70);
+    }
+
+    // 6. Drawing Registry & Vertex Batch Builder
+    {
+        drawing::DrawingRegistry reg;
+        auto id1 = reg.create(drawing::PrimitiveType::Square);
+        auto id2 = reg.create(drawing::PrimitiveType::Circle);
+        CHECK(reg.exists(id1) && reg.exists(id2) && reg.count() == 2);
+
+        drawing::DrawingObject sq;
+        sq.type = drawing::PrimitiveType::Square;
+        sq.z_index = 5;
+        sq.position = {100.0f, 120.0f};
+        sq.size = {50.0f, 90.0f};
+        sq.thickness = 2.0f;
+        sq.filled = false;
+        CHECK(reg.update(id1, sq));
+
+        drawing::DrawingObject cir;
+        cir.type = drawing::PrimitiveType::Circle;
+        cir.z_index = 2;
+        cir.position = {300.0f, 300.0f};
+        cir.radius = 40.0f;
+        cir.num_sides = 16;
+        CHECK(reg.update(id2, cir));
+
+        auto snap = reg.snapshot_sorted();
+        CHECK(snap.size() == 2 && snap[0].id == id2 && snap[1].id == id1);
+
+        std::vector<drawing::Vertex2D> verts;
+        drawing::append_stroked_rect_tris(verts, 10, 10, 100, 50, 2, {1, 0, 0, 1});
+        CHECK(verts.size() == 24);
+        drawing::append_circle_tris(verts, 50, 50, 20, 12, true, 1, {0, 1, 0, 1});
+        CHECK(verts.size() == 24 + 12 * 3);
+
+        CHECK(reg.remove(id1));
+        CHECK(reg.count() == 1);
+        reg.clear_all();
+        CHECK(reg.count() == 0);
+    }
+
+    // 7. Delta-style UI Controller, Touch Hit-Testing & Gated VM Broker
+    {
+        std::error_code ec;
+        auto tmp = std::filesystem::temp_directory_path() / "ephs_ui_test_root";
+        std::filesystem::remove_all(tmp, ec);
+
+        unc::RuntimeBroker broker(tmp);
+        ui::DeltaOverlayController ui_ctrl(broker);
+        ui_ctrl.set_viewport(1920.0f, 1080.0f);
+        CHECK(!ui_ctrl.is_expanded());
+
+        // Tap floating pill toggles expanded window
+        auto pill = ui_ctrl.floating_pill_rect();
+        CHECK(ui_ctrl.on_touch(0, pill.x + 10.0f, pill.y + 10.0f));
+        CHECK(ui_ctrl.on_touch(1, pill.x + 10.0f, pill.y + 10.0f));
+        CHECK(ui_ctrl.is_expanded());
+
+        // Tap Execute button queues script & logs cleanly
+        ui_ctrl.set_editor_text("print('hi')");
+        auto exec_btn = ui_ctrl.action_button_rect(0);
+        CHECK(ui_ctrl.on_touch(0, exec_btn.x + 5.0f, exec_btn.y + 5.0f));
+        CHECK(ui_ctrl.on_touch(1, exec_btn.x + 5.0f, exec_btn.y + 5.0f));
+        CHECK(broker.pending_script_count() == 1);
+
+        // Save active script into sandboxed workspace/
+        auto save_btn = ui_ctrl.action_button_rect(2);
+        CHECK(ui_ctrl.on_touch(1, save_btn.x + 5.0f, save_btn.y + 5.0f));
+        CHECK(broker.fs().is_file("Main.luau"));
+
+        // Build draw list for both expanded and collapsed states
+        std::vector<drawing::Vertex2D> verts;
+        std::vector<drawing::DrawTextCmd> texts;
+        ui_ctrl.build_draw_list(verts, texts, false);
+        CHECK(!verts.empty() && !texts.empty());
+
+        // Autoexec script discovery reads real file content from autoexec/
+        {
+            std::ofstream ax(broker.fs().autoexec_dir() / "init_esp.luau", std::ios::binary);
+            ax << "print('autoexec_loaded')";
+        }
+        CHECK(broker.fs().list_autoexec_scripts().size() == 1);
+
+        // VM tick remains safely gated while lua_pcall/ExtraSpace offsets are unset
+        vm::ExecutorEngine eng(broker);
+        int dummy_state = 123;
+        eng.on_luau_thread_tick(&dummy_state);
+        auto st = eng.status();
+        CHECK(st.lua_state_captured && !st.live_exec_ready);
+        CHECK(broker.pending_script_count() == 0);
+
+        std::filesystem::remove_all(tmp, ec);
+    }
+
+    std::cout << "EPHS host test summary: " << g_passed << " passed, " << g_failed << " failed.\n";
+    return g_failed == 0 ? 0 : 1;
+}
