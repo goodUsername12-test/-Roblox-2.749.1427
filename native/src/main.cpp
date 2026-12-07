@@ -1,7 +1,7 @@
 #include "offsets_2_749_1427.hpp"
 #include <android/log.h>
+#include <chrono>
 #include <cstdint>
-#include <cstdio>
 #include <cstring>
 #include <link.h>
 #include <thread>
