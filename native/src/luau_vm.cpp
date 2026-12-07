@@ -44,7 +44,6 @@ std::mutex g_engine_mu;
 hook::HookManager* g_hooks = nullptr;
 ui::DeltaOverlayController* g_ui = nullptr;
 unc::RuntimeBroker* g_broker = nullptr;
-std::uintptr_t g_libroblox_base = 0;
 
 using FnEglSwapBuffers = EGLBoolean (*)(EGLDisplay, EGLSurface);
 FnEglSwapBuffers g_orig_egl_swap = nullptr;
@@ -60,7 +59,6 @@ FnWaitingHybridStep g_orig_waiting_step = nullptr;
 // Verified Luau / Roblox C-API function pointers (resolved from mod.base + verified RVA)
 constexpr int kLuaRegistryIndex = -10000;
 constexpr int kLuaGlobalsIndex = -10002;
-constexpr int kLuaMultRet = -1;
 
 constexpr int kLuaTNil = 0;
 constexpr int kLuaTBoolean = 1;
@@ -1255,7 +1253,6 @@ bool ExecutorEngine::start() {
 
     status_.libroblox_found = true;
     status_.libroblox_base = mod.base;
-    g_libroblox_base = mod.base;
     g_lua.resolve(mod.base);
     EPHS_LOGI("Validated libroblox.so base=0x%llx", static_cast<unsigned long long>(mod.base));
 
