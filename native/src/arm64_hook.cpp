@@ -41,9 +41,9 @@ namespace {
 #ifdef __ANDROID__
 int query_page_prot(std::uintptr_t addr) noexcept {
     FILE* f = std::fopen("/proc/self/maps", "r");
-    if (!f) return PROT_READ;
+    if (!f) return -1;
     char line[512];
-    int prot = PROT_READ;
+    int prot = -1;
     while (std::fgets(line, sizeof(line), f)) {
         unsigned long long start = 0, end = 0;
         char perms[8]{};
@@ -71,6 +71,7 @@ bool write_protected_memory(std::uintptr_t addr, const void* src, size_t len, bo
     const std::uintptr_t page_start = addr & ~(ps - 1);
     const std::uintptr_t page_end = (addr + len + ps - 1) & ~(ps - 1);
     const int orig_prot = (restore_prot >= 0) ? restore_prot : query_page_prot(addr);
+    if (orig_prot < 0 && !make_exec) return false;
 
     // Never request simultaneous PROT_WRITE | PROT_EXEC (RWX) to avoid SELinux/anti-tamper flags.
     if (mprotect(reinterpret_cast<void*>(page_start), page_end - page_start, PROT_READ | PROT_WRITE) != 0) {
@@ -80,7 +81,7 @@ bool write_protected_memory(std::uintptr_t addr, const void* src, size_t len, bo
     if (make_exec) {
         __builtin___clear_cache(reinterpret_cast<char*>(addr), reinterpret_cast<char*>(addr + len));
         mprotect(reinterpret_cast<void*>(page_start), page_end - page_start, PROT_READ | PROT_EXEC);
-    } else if (orig_prot != (PROT_READ | PROT_WRITE)) {
+    } else if (orig_prot >= 0 && orig_prot != (PROT_READ | PROT_WRITE)) {
         mprotect(reinterpret_cast<void*>(page_start), page_end - page_start, orig_prot);
     }
     return true;
@@ -148,9 +149,13 @@ bool HookManager::rearm_one(std::uintptr_t target) {
 bool HookManager::install_got_slot(std::uintptr_t* slot_addr, std::uintptr_t detour, std::uintptr_t* out_orig, const std::string& label) {
     if (!slot_addr || detour == 0) return false;
 #ifdef __ANDROID__
-    const int orig_prot = query_page_prot(reinterpret_cast<std::uintptr_t>(slot_addr));
+    const std::uintptr_t addr = reinterpret_cast<std::uintptr_t>(slot_addr);
+    if ((addr % sizeof(std::uintptr_t)) != 0) return false;
+    const int orig_prot = query_page_prot(addr);
+    if (orig_prot < 0 || (orig_prot & PROT_READ) == 0) return false;
     std::uintptr_t orig = *slot_addr;
-    if (!write_protected_memory(reinterpret_cast<std::uintptr_t>(slot_addr), &detour, sizeof(detour), false, orig_prot)) {
+    if (orig == detour) return false;
+    if (!write_protected_memory(addr, &detour, sizeof(detour), false, orig_prot)) {
         return false;
     }
     if (out_orig) *out_orig = orig;

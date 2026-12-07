@@ -32,6 +32,7 @@ target_compile_options(ephs PRIVATE
 target_link_options(ephs PRIVATE
     -Wl,--gc-sections
     -Wl,--exclude-libs,ALL
+    -Wl,-z,max-page-size=16384
     -Wl,--strip-all
 )
 target_link_libraries(ephs PRIVATE log android EGL GLESv2)

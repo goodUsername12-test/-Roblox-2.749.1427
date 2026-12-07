@@ -52,6 +52,7 @@ using FnNativePassInputBatch = void (*)(JNIEnv*, jclass, jintArray, jfloatArray,
 std::uintptr_t g_orig_input_addr = 0;
 std::atomic<bool> g_input_hook_done{false};
 std::atomic<int> g_input_hook_attempts{0};
+std::mutex g_input_hook_mu;
 
 using FnWaitingHybridStep = void (*)(void*, void*);
 FnWaitingHybridStep g_orig_waiting_step = nullptr;
@@ -886,14 +887,33 @@ void execute_luau_source(void* L, const std::string& name, const std::string& so
 }
 
 struct GlOverlayProgram {
+    using FnBindVertexArray = void (*)(GLuint);
     GLuint program = 0;
     GLuint vbo = 0;
     GLint loc_viewport = -1;
     GLint loc_pos = -1;
     GLint loc_col = -1;
+    EGLContext ctx = EGL_NO_CONTEXT;
+    FnBindVertexArray bind_vao = nullptr;
+    bool vao_probed = false;
     bool failed = false;
 
     void ensure_ready() {
+        EGLContext cur_ctx = eglGetCurrentContext();
+        if (cur_ctx == EGL_NO_CONTEXT) return;
+        if (cur_ctx != ctx) {
+            program = 0;
+            vbo = 0;
+            loc_viewport = -1;
+            loc_pos = -1;
+            loc_col = -1;
+            failed = false;
+            ctx = cur_ctx;
+        }
+        if (!vao_probed) {
+            vao_probed = true;
+            bind_vao = reinterpret_cast<FnBindVertexArray>(eglGetProcAddress("glBindVertexArray"));
+        }
         if (program != 0 || failed) return;
         static constexpr const char* kVs =
             "attribute vec2 aPos;\n"
@@ -959,6 +979,7 @@ struct GlOverlayProgram {
 
         GLint prev_prog = 0;
         GLint prev_vbo = 0;
+        GLint prev_vao = 0;
         GLint prev_vp[4]{};
         GLboolean prev_blend = glIsEnabled(GL_BLEND);
         GLboolean prev_depth = glIsEnabled(GL_DEPTH_TEST);
@@ -967,6 +988,12 @@ struct GlOverlayProgram {
         GLint prev_src_rgb = 0, prev_dst_rgb = 0;
         glGetIntegerv(GL_CURRENT_PROGRAM, &prev_prog);
         glGetIntegerv(GL_ARRAY_BUFFER_BINDING, &prev_vbo);
+        constexpr GLenum kGlVertexArrayBinding = 0x85B5;
+        if (bind_vao) {
+            glGetIntegerv(kGlVertexArrayBinding, &prev_vao);
+            if (glGetError() != GL_NO_ERROR) prev_vao = 0;
+            if (prev_vao != 0) bind_vao(0);
+        }
         glGetIntegerv(GL_VIEWPORT, prev_vp);
         glGetIntegerv(GL_BLEND_SRC_RGB, &prev_src_rgb);
         glGetIntegerv(GL_BLEND_DST_RGB, &prev_dst_rgb);
@@ -996,6 +1023,7 @@ struct GlOverlayProgram {
         glDisableVertexAttribArray(static_cast<GLuint>(loc_col));
 
         glBindBuffer(GL_ARRAY_BUFFER, static_cast<GLuint>(prev_vbo));
+        if (bind_vao && prev_vao != 0) bind_vao(static_cast<GLuint>(prev_vao));
         glUseProgram(static_cast<GLuint>(prev_prog));
         glViewport(prev_vp[0], prev_vp[1], prev_vp[2], prev_vp[3]);
         glBlendFunc(static_cast<GLenum>(prev_src_rgb), static_cast<GLenum>(prev_dst_rgb));
@@ -1013,14 +1041,19 @@ void JNICALL hooked_native_pass_input_batch(JNIEnv* env, jclass cls,
                                             jint count, jint event_type,
                                             jint arg4, jint arg5) {
     if (g_ui && env && coords && count >= 1) {
-        jfloat xy[2]{0.0f, 0.0f};
-        env->GetFloatArrayRegion(coords, 0, 2, xy);
-        if (!env->ExceptionCheck()) {
-            if (g_ui->on_touch(static_cast<int>(event_type), xy[0], xy[1])) {
-                return;
-            }
-        } else {
+        const jsize arr_len = env->GetArrayLength(coords);
+        if (env->ExceptionCheck()) {
             env->ExceptionClear();
+        } else if (arr_len >= 2) {
+            jfloat xy[2]{0.0f, 0.0f};
+            env->GetFloatArrayRegion(coords, 0, 2, xy);
+            if (!env->ExceptionCheck()) {
+                if (g_ui->on_touch(static_cast<int>(event_type), xy[0], xy[1])) {
+                    return;
+                }
+            } else {
+                env->ExceptionClear();
+            }
         }
     }
     if (g_orig_input_addr != 0) {
@@ -1030,6 +1063,7 @@ void JNICALL hooked_native_pass_input_batch(JNIEnv* env, jclass cls,
 }
 
 bool try_install_jni_input_hook() {
+    std::lock_guard<std::mutex> lk(g_input_hook_mu);
     if (g_input_hook_done.load(std::memory_order_acquire)) return true;
     if (g_orig_input_addr == 0) return false;
     JavaVM* jvm = android::get_java_vm();
@@ -1079,11 +1113,13 @@ EGLBoolean hooked_egl_swap_buffers(EGLDisplay dpy, EGLSurface surf) {
         }
     }
 
-    if (g_ui && g_broker) {
+    if (g_ui && g_broker &&
+        eglGetCurrentContext() != EGL_NO_CONTEXT &&
+        eglGetCurrentSurface(EGL_DRAW) == surf) {
         EGLint w = 0, h = 0;
         eglQuerySurface(dpy, surf, EGL_WIDTH, &w);
         eglQuerySurface(dpy, surf, EGL_HEIGHT, &h);
-        if (w > 0 && h > 0) {
+        if (w >= 64 && h >= 64) {
             g_ui->set_viewport(static_cast<float>(w), static_cast<float>(h));
             std::vector<drawing::Vertex2D> verts;
             verts.reserve(1024);
@@ -1236,7 +1272,7 @@ bool ExecutorEngine::start() {
     }
 
 #ifdef __ANDROID__
-    auto st = android::initialize_storage_paths(true);
+    auto st = android::initialize_storage_paths(false);
     broker_.set_storage_permission_granted(st.has_all_files_permission);
     broker_.log("INFO", st.status_detail);
 
@@ -1283,8 +1319,9 @@ bool ExecutorEngine::start() {
         }
     }
 
-    // Hook WaitingHybridScriptsJob::step via .data.rel.ro vtable pointer swap (0 .text bytes modified)
-    if (g_lua.valid && mod.size > config::kVtableWaitingHybridStepSlotRva + sizeof(std::uintptr_t)) {
+    // GATED pending Run #30 forensic verification of StepResult ABI, ScriptContext_openState(x0,x1,x2), and ExtraSpace+0x38
+    constexpr bool kWaitingHybridHookVerified = false;
+    if (kWaitingHybridHookVerified && g_lua.valid && mod.size > config::kVtableWaitingHybridStepSlotRva + sizeof(std::uintptr_t)) {
         auto* vt_slot = reinterpret_cast<std::uintptr_t*>(mod.base + config::kVtableWaitingHybridStepSlotRva);
         const std::uintptr_t expected = mod.base + config::kFnWaitingHybridStepRva;
         if (*vt_slot == expected) {

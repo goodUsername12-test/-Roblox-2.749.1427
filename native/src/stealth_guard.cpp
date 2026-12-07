@@ -37,6 +37,12 @@ std::uintptr_t resolve_elf_dyn_ptr(std::uintptr_t module_base, std::uintptr_t mo
 
 #ifdef __ANDROID__
 namespace {
+struct DynSearchCtx {
+    std::uintptr_t base = 0;
+    std::uintptr_t size = 0;
+    const Elf64_Dyn* dyn = nullptr;
+};
+
 int phdr_callback(struct dl_phdr_info* info, size_t, void* user_data) {
     if (!info || !info->dlpi_name) return 0;
     if (std::strstr(info->dlpi_name, "libroblox.so") == nullptr) return 0;
@@ -65,6 +71,19 @@ int phdr_callback(struct dl_phdr_info* info, size_t, void* user_data) {
     return 1;
 }
 
+int find_dyn_callback(struct dl_phdr_info* info, size_t, void* user_data) {
+    if (!info || !info->dlpi_name) return 0;
+    auto* ctx = static_cast<DynSearchCtx*>(user_data);
+    if (static_cast<std::uintptr_t>(info->dlpi_addr) != ctx->base) return 0;
+    for (ElfW(Half) i = 0; i < info->dlpi_phnum; ++i) {
+        if (info->dlpi_phdr[i].p_type == PT_DYNAMIC) {
+            ctx->dyn = reinterpret_cast<const Elf64_Dyn*>(ctx->base + info->dlpi_phdr[i].p_vaddr);
+            return 1;
+        }
+    }
+    return 0;
+}
+
 std::uintptr_t* scan_rela_table(std::uintptr_t module_base,
                                   std::uintptr_t module_size,
                                   const Elf64_Rela* relas,
@@ -83,7 +102,9 @@ std::uintptr_t* scan_rela_table(std::uintptr_t module_base,
         const char* name = dynstr + name_off;
         if (name && symbol_name == name) {
             std::uintptr_t slot = resolve_elf_dyn_ptr(module_base, module_size, static_cast<std::uintptr_t>(relas[i].r_offset));
-            if (slot != 0) return reinterpret_cast<std::uintptr_t*>(slot);
+            if (slot != 0 && (slot % sizeof(std::uintptr_t)) == 0) {
+                return reinterpret_cast<std::uintptr_t*>(slot);
+            }
         }
     }
     return nullptr;
@@ -107,12 +128,18 @@ std::uintptr_t* find_got_slot_in_module(std::uintptr_t module_base, std::uintptr
     if (!validate_elf64_aarch64_header(reinterpret_cast<const std::uint8_t*>(ehdr), sizeof(Elf64_Ehdr))) {
         return nullptr;
     }
-    const auto* phdrs = reinterpret_cast<const Elf64_Phdr*>(module_base + ehdr->e_phoff);
-    const Elf64_Dyn* dyn = nullptr;
-    for (Elf64_Half i = 0; i < ehdr->e_phnum; ++i) {
-        if (phdrs[i].p_type == PT_DYNAMIC) {
-            dyn = reinterpret_cast<const Elf64_Dyn*>(module_base + phdrs[i].p_vaddr);
-            break;
+
+    DynSearchCtx ctx{module_base, module_size, nullptr};
+    dl_iterate_phdr(find_dyn_callback, &ctx);
+    const Elf64_Dyn* dyn = ctx.dyn;
+    if (!dyn && ehdr->e_phoff < module_size) {
+        const auto* phdrs = reinterpret_cast<const Elf64_Phdr*>(module_base + ehdr->e_phoff);
+        for (Elf64_Half i = 0; i < ehdr->e_phnum; ++i) {
+            if (phdrs[i].p_type == PT_DYNAMIC) {
+                dyn = reinterpret_cast<const Elf64_Dyn*>(
+                    resolve_elf_dyn_ptr(module_base, module_size, static_cast<std::uintptr_t>(phdrs[i].p_vaddr)));
+                break;
+            }
         }
     }
     if (!dyn) return nullptr;
@@ -122,6 +149,7 @@ std::uintptr_t* find_got_slot_in_module(std::uintptr_t module_base, std::uintptr
     std::size_t dynstr_sz = 0;
     const Elf64_Rela* jmprel = nullptr;
     std::size_t jmprel_sz = 0;
+    std::uintptr_t pltrel_type = DT_RELA;
     const Elf64_Rela* rela = nullptr;
     std::size_t rela_sz = 0;
 
@@ -145,6 +173,9 @@ std::uintptr_t* find_got_slot_in_module(std::uintptr_t module_base, std::uintptr
             case DT_PLTRELSZ:
                 jmprel_sz = static_cast<std::size_t>(dyn->d_un.d_val);
                 break;
+            case DT_PLTREL:
+                pltrel_type = static_cast<std::uintptr_t>(dyn->d_un.d_val);
+                break;
             case DT_RELA:
                 rela = reinterpret_cast<const Elf64_Rela*>(
                     resolve_elf_dyn_ptr(module_base, module_size, static_cast<std::uintptr_t>(dyn->d_un.d_ptr)));
@@ -158,8 +189,10 @@ std::uintptr_t* find_got_slot_in_module(std::uintptr_t module_base, std::uintptr
     }
     if (!dynsym || !dynstr) return nullptr;
 
-    if (auto* slot = scan_rela_table(module_base, module_size, jmprel, jmprel_sz, dynsym, dynstr, dynstr_sz, symbol_name)) {
-        return slot;
+    if (pltrel_type == DT_RELA) {
+        if (auto* slot = scan_rela_table(module_base, module_size, jmprel, jmprel_sz, dynsym, dynstr, dynstr_sz, symbol_name)) {
+            return slot;
+        }
     }
     return scan_rela_table(module_base, module_size, rela, rela_sz, dynsym, dynstr, dynstr_sz, symbol_name);
 }

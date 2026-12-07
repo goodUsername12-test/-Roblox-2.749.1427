@@ -10,6 +10,7 @@ curl -fL -o apk_work/base.zip \
 unzip -q apk_work/base.zip -d apk_work/unzipped
 
 BUILD_TOOLS=$(ls -d "$ANDROID_HOME/build-tools/"* | sort -V | tail -n 1)
+LLVM_BIN="$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
 echo "Using Android build-tools: $BUILD_TOOLS"
 
 APKS=$(find apk_work/unzipped -type f \( -name "*.apk" -o -name "*.apks" \) | sort)
@@ -43,11 +44,17 @@ if [ ! -f "$LIBROBLOX_PATH" ]; then
   exit 1
 fi
 
+python3 scripts/analyze_libroblox.py "$LIBROBLOX_PATH" "$LLVM_BIN/llvm-objdump" > /tmp/forensic_disasm.txt || true
+"$LLVM_BIN/llvm-readelf" -l -d "$LIBROBLOX_PATH" > /tmp/readelf_before.txt || true
+
 rm -f "$WORK_DIR"/META-INF/*.SF "$WORK_DIR"/META-INF/*.RSA "$WORK_DIR"/META-INF/*.DSA \
       "$WORK_DIR"/META-INF/*.EC "$WORK_DIR"/META-INF/MANIFEST.MF
 
 cp build/libephs.so "$WORK_DIR/lib/arm64-v8a/libephs.so"
 patchelf --add-needed libephs.so "$LIBROBLOX_PATH"
+
+"$LLVM_BIN/llvm-readelf" -l -d "$LIBROBLOX_PATH" > /tmp/readelf_after.txt || true
+"$LLVM_BIN/llvm-readelf" -l -d build/libephs.so > /tmp/readelf_ephs.txt || true
 
 (
   cd "$WORK_DIR"
@@ -91,10 +98,35 @@ keytool -genkey -v -keystore apk_work/debug.keystore \
   echo "EPHS-CI-REPORT run=$GITHUB_RUN_ID apk=ephs-roblox-2.749.1427.apk status=VERIFIED"
   echo '```'
   ls -lh build/libephs.so ephs-roblox-2.749.1427.apk
-  "$BUILD_TOOLS/aapt2" dump badging ephs-roblox-2.749.1427.apk | head -n 8
-  unzip -lv ephs-roblox-2.749.1427.apk | grep -E "resources\.arsc|lib/arm64-v8a/(libroblox|libephs)\.so"
-  readelf -d "$LIBROBLOX_PATH" | grep NEEDED
-  "$BUILD_TOOLS/apksigner" verify --verbose ephs-roblox-2.749.1427.apk | head -n 10
+  echo "=== Base APKs ==="
+  echo "$APKS"
+  echo "=== SO files ==="
+  find "$WORK_DIR/lib" -type f -name "*.so" | sort
+  echo "=== DEX markers ==="
+  WORK_DIR="$WORK_DIR" python3 - <<'PY'
+import glob, os
+wd = os.environ["WORK_DIR"]
+for dex in sorted(glob.glob(f"{wd}/classes*.dex")):
+    data = open(dex, "rb").read()
+    hits = [p.decode() for p in [b"pairip", b"Pairip", b"NativeInputInterface", b"nativePassInputBatch", b"GET_SIGNATURES", b"GET_SIGNING_CERTIFICATES"] if p in data]
+    if hits:
+        print(os.path.basename(dex), hits)
+PY
+  echo "=== Manifest XML excerpt ==="
+  "$BUILD_TOOLS/aapt2" dump xmltree ephs-roblox-2.749.1427.apk --file AndroidManifest.xml | grep -iE "extractNativeLibs|application|pairip|provider|process" | head -n 40
+  echo "=== libephs.so readelf ==="
+  cat /tmp/readelf_ephs.txt
+  echo "=== libroblox.so readelf diff (before vs after patchelf) ==="
+  diff -u /tmp/readelf_before.txt /tmp/readelf_after.txt | head -n 100 || true
   echo '```'
 } > /tmp/ci_rep.txt
 gh issue comment 1 --body-file /tmp/ci_rep.txt || true
+
+{
+  echo "EPHS-FORENSIC run=$GITHUB_RUN_ID"
+  echo '```'
+  head -c 55000 /tmp/forensic_disasm.txt
+  echo ""
+  echo '```'
+} > /tmp/ci_forensic.txt
+gh issue comment 1 --body-file /tmp/ci_forensic.txt || true
