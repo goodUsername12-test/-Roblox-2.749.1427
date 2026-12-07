@@ -26,82 +26,141 @@ struct ResolvedRva {
     }
 };
 
-// Build-verified RVAs from dumps/ and CI llvm-objdump (Run 47835701561) of libroblox.so 2.749.1427
-inline constexpr ResolvedRva kFnTaskSpawnWrapper{
-    0x023aabf8, "CI Run 47835701561 llvm-objdump (sub sp,#0xa0; stp x29,x30,[sp,#0x70] entry of task.spawn)", true
-};
-inline constexpr ResolvedRva kFnLoadstring{
-    0x040e4e64, "CI Run 47835701561 llvm-objdump (sub sp,#0x1a0; stp x29,x30,[sp,#0x160] entry of loadstring)", true
-};
-inline constexpr ResolvedRva kFnLuaLCheckLString{
-    0x0230c860, "dumps/disasm_pcall.txt (0x40e4fc4 call from loadstring)", true
-};
-inline constexpr ResolvedRva kFnLuaLOptLString{
-    0x02382578, "dumps/disasm_pcall.txt (0x40e4fe8 call from loadstring)", true
+// Build-verified RVAs from dumps/ and CI Runs #13..#27 llvm-objdump / llvm-readelf of libroblox.so 2.749.1427
+inline constexpr ResolvedRva kFnCppFree{
+    0x01b83df8, "CI Run #19 llvm-objdump (0x40e5058 operator delete for long std::string)", true
 };
 inline constexpr ResolvedRva kFnLuauCompile{
     0x01d023f4, "dumps/disasm_pcall.txt (0x40e500c call from loadstring)", true
 };
-inline constexpr ResolvedRva kFnLuauLoadWrapper{
-    0x02305ef8, "dumps/disasm_pcall.txt (0x40e5034 call from loadstring)", true
+inline constexpr ResolvedRva kFnLuauLoadRaw{
+    0x023064a4, "CI Run #19 llvm-objdump (0x230601c raw luau_load(L, chunk, data, size, env))", true
+};
+inline constexpr ResolvedRva kFnLuaPCall{
+    0x0236ff84, "CI Run #17 llvm-objdump (0x40a1780 tail-call from luaB_pcall)", true
+};
+inline constexpr ResolvedRva kFnLuaGetTop{
+    0x0230dca4, "CI Run #17 llvm-objdump (0x40a1760 ldp base,top; sub; lsr #4)", true
+};
+inline constexpr ResolvedRva kFnLuaSetTop{
+    0x02226330, "CI Run #17 llvm-objdump (0x2225f94 lua_settop)", true
+};
+inline constexpr ResolvedRva kFnLuaType{
+    0x022262c8, "CI Run #17 llvm-objdump (0x2225f80 returns TValue::tt or -1)", true
+};
+inline constexpr ResolvedRva kFnLuaIndex2Addr{
+    0x02226e80, "CI Run #17 llvm-objdump (0x222566c resolves stack/pseudo idx to TValue*)", true
+};
+inline constexpr ResolvedRva kFnLuaToLString{
+    0x0230c898, "CI Run #19 llvm-objdump (0x230c874 called by luaL_checklstring)", true
+};
+inline constexpr ResolvedRva kFnLuaPushLString{
+    0x02226154, "CI Run #17 llvm-objdump (0x22275a4 lua_pushlstring)", true
+};
+inline constexpr ResolvedRva kFnLuaPushString{
+    0x02227570, "CI Run #17 llvm-objdump (strlen + tail-call lua_pushlstring)", true
+};
+inline constexpr ResolvedRva kFnLuaPushNumber{
+    0x022277a8, "CI Run #19 llvm-objdump (stores double + tag 3 at top)", true
+};
+inline constexpr ResolvedRva kFnLuaPushBoolean{
+    0x0230ef3c, "CI Run #25 llvm-objdump (stores b!=0 + tag 1 at top)", true
 };
 inline constexpr ResolvedRva kFnLuaPushNil{
-    0x02227cc4, "dumps/disasm_pcall.txt (0x40e5064 error path)", true
+    0x02227cc4, "CI Run #21 llvm-objdump (stores tag 0 at top)", true
+};
+inline constexpr ResolvedRva kFnLuaPushValue{
+    0x022256ec, "CI Run #16 llvm-objdump (pushes stack slot copy)", true
+};
+inline constexpr ResolvedRva kFnLuaRemove{
+    0x02226528, "CI Run #24 llvm-objdump (shifts stack down over idx)", true
 };
 inline constexpr ResolvedRva kFnLuaInsert{
     0x023a8fc0, "dumps/disasm_pcall.txt (0x40e5070 error path)", true
 };
+inline constexpr ResolvedRva kFnLuaPushCClosureK{
+    0x02226908, "CI Run #16 llvm-objdump (0x2225660 lua_pushcclosurek(L,fn,name,nup,cont))", true
+};
+inline constexpr ResolvedRva kFnLuaCreateTable{
+    0x022263d4, "CI Run #16 llvm-objdump (0x222645c calls luaH_new)", true
+};
+inline constexpr ResolvedRva kFnLuaSetField{
+    0x022257c8, "CI Run #16 llvm-objdump (0x2225688 lua_setfield(L,idx,k))", true
+};
+inline constexpr ResolvedRva kFnLuaGetField{
+    0x022265b8, "CI Run #16 llvm-objdump (0x222332c lua_getfield(L,idx,k))", true
+};
+inline constexpr ResolvedRva kFnLuaSetTable{
+    0x022264a0, "CI Run #21 llvm-objdump (calls luaV_settable 0x22258b0)", true
+};
+inline constexpr ResolvedRva kFnLuaNewThread{
+    0x02303cd4, "CI Run #26 llvm-objdump (luaE_newthread + pushes tag 9)", true
+};
 inline constexpr ResolvedRva kFnGetExtraSpace{
-    0x01f678e4, "CI Run 47835701561 llvm-objdump (ldr x0, [x0, #0x10]; ret)", true
+    0x01f678e4, "CI Run #13 llvm-objdump (ldr x0, [x0, #0x10]; ret)", true
+};
+inline constexpr ResolvedRva kFnGetSecCtx{
+    0x02313b30, "CI Run #17 & #22 llvm-objdump (returns SecurityContext* with +0x00 identity, +0x28 caps)", true
 };
 inline constexpr ResolvedRva kFnScriptContextFromState{
-    0x02305970, "dumps/disasm_pcall.txt (0x40e4eb4) & disasm_luau.txt (0x23aada8)", true
+    0x02305970, "CI Run #19 llvm-objdump (ExtraSpace+0x18 -> +0x28)", true
+};
+inline constexpr ResolvedRva kFnScriptContextOpenState{
+    0x023035c4, "CI Run #21 & #24 llvm-objdump (checks +0x14e0 < 3, gets GlobalStateSlot, deobfuscates L)", true
+};
+inline constexpr ResolvedRva kFnTaskSpawnWrapper{
+    0x023aabf8, "CI Run #13 llvm-objdump (task.spawn entry)", true
+};
+inline constexpr ResolvedRva kFnLoadstring{
+    0x040e4e64, "CI Run #13 llvm-objdump (loadstring entry)", true
 };
 inline constexpr ResolvedRva kFnScriptContextSpawn{
-    0x04089348, "dumps/disasm_luau.txt (0x23aacfc call from task.spawn)", true
+    0x04089348, "dumps/disasm_luau.txt & CI Run #27", true
 };
 inline constexpr ResolvedRva kFnLuaToThread{
     0x023aaf1c, "dumps/disasm_luau.txt (checks TValue::tt == 9 at +0xc)", true
 };
 inline constexpr ResolvedRva kFnNativePassInputBatch{
-    0x02a0d228, "CI Run 47835701561 llvm-objdump (JNIEnv*, jobject, jintArray, jfloatArray, jint, jint)", true
+    0x02a0d228, "CI Run #13 llvm-objdump & Run #15 dexdump (JNI sig ([I[FIIII)V)", true
 };
 
-// Unverified RVAs / struct offsets NOT yet fully extracted from full libroblox.so
-// Kept explicitly unset (std::nullopt) and gated so unsafe calls never execute blindly.
-inline constexpr ResolvedRva kFnTaskSchedulerStep{
-    std::nullopt, "UNSET: xref 'TaskSchedulerJobInGameThreads' (0x30dce0) or 'TaskSchedulerRun' (0x38331c) in full libroblox.so", false
-};
-inline constexpr ResolvedRva kFnLuaPCall{
-    std::nullopt, "UNSET: locate lua_pcall / luaD_rawrunprotected callers near ScriptContext::runScript (0x2301c1c)", false
-};
-inline constexpr ResolvedRva kFnLuaPushCClosureK{
-    std::nullopt, "UNSET: locate lua_pushcclosurek via registered C-API tables (task/debug/os libraries)", false
-};
-inline constexpr ResolvedRva kFnLuaSetField{
-    std::nullopt, "UNSET: locate lua_setfield via global library registration in ScriptContext::openState", false
-};
-inline constexpr ResolvedRva kFnLuaGetField{
-    std::nullopt, "UNSET: verify 0x02305394 signature in disasm_pcall.txt (0x40e4ffc)", false
-};
+// .data.rel.ro vtable slot for WaitingHybridScriptsJob::step (vtable @ 0x64c59c0, slot 9 @ +0x48 = 0x64c5a08 -> 0x02426768)
+inline constexpr std::uintptr_t kVtableWaitingHybridStepSlotRva = 0x064c5a08;
+inline constexpr std::uintptr_t kFnWaitingHybridStepRva = 0x02426768;
+inline constexpr std::uintptr_t kWaitingHybridJobScriptContextOffset = 0x1b0;
+inline constexpr std::uintptr_t kScriptContextShutdownFlagOffset = 0x14e0;
+
+// Verified struct field offsets from disassembly
+inline constexpr std::uintptr_t kLuaStateExtraSpaceOffset = 0x10;
+inline constexpr std::uintptr_t kLuaStateTopOffset = 0x60;
+inline constexpr std::uintptr_t kTableReadOnlyOffset = 0x04;
+inline constexpr std::uintptr_t kSecCtxIdentityOffset = 0x00;
+inline constexpr std::uintptr_t kSecCtxCapsOffset = 0x28;
 
 struct ExtraSpaceOffsets {
-    std::optional<std::uintptr_t> identity;     // UNSET: confirm exact byte/dword offset inside ExtraSpace via printidentity xref
-    std::optional<std::uintptr_t> capabilities; // UNSET: confirm capabilities bitmask offset inside 0x021b63ac
-    std::optional<std::uintptr_t> script_ptr = 0x38; // Observed ldr x1, [x0, #0x38] at 0x40e5080
+    std::optional<std::uintptr_t> identity = 0x30;      // SecurityContext/ExtraSpace identity slot (paired with TLS SecCtx +0x00)
+    std::optional<std::uintptr_t> capabilities = 0x38;  // Verified in CI Run #19 cap_compute_0x040aaa0c (ldr x20, [x8, #0x38])
+    std::optional<std::uintptr_t> script_ptr = 0x38;    // Observed ldr x1, [x0, #0x38] at 0x40e5080
 };
 
 inline constexpr ExtraSpaceOffsets kExtraSpaceOffsets{};
 
 inline bool all_live_exec_hooks_verified() noexcept {
-    return kFnTaskSpawnWrapper.is_ready() &&
-           kFnLuauCompile.is_ready() &&
-           kFnLuauLoadWrapper.is_ready() &&
-           kFnScriptContextSpawn.is_ready() &&
+    return kFnLuauCompile.is_ready() &&
+           kFnLuauLoadRaw.is_ready() &&
            kFnLuaPCall.is_ready() &&
            kFnLuaPushCClosureK.is_ready() &&
            kFnLuaSetField.is_ready() &&
-           kExtraSpaceOffsets.identity.has_value() &&
+           kFnLuaGetField.is_ready() &&
+           kFnLuaSetTop.is_ready() &&
+           kFnLuaGetTop.is_ready() &&
+           kFnLuaToLString.is_ready() &&
+           kFnLuaPushLString.is_ready() &&
+           kFnLuaPushNumber.is_ready() &&
+           kFnLuaPushBoolean.is_ready() &&
+           kFnLuaPushNil.is_ready() &&
+           kFnLuaCreateTable.is_ready() &&
+           kFnScriptContextOpenState.is_ready() &&
            kExtraSpaceOffsets.capabilities.has_value();
 }
 

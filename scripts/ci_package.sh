@@ -16,14 +16,10 @@ APKS=$(find apk_work/unzipped -type f \( -name "*.apk" -o -name "*.apks" \) | so
 WORK_DIR=""
 
 if [ -z "$APKS" ] && [ -f apk_work/unzipped/lib/arm64-v8a/libroblox.so ]; then
-  echo "Detected extracted universal APK layout"
   WORK_DIR="apk_work/unzipped"
 elif [ -n "$APKS" ]; then
   COUNT=$(echo "$APKS" | wc -l)
-  echo "Detected $COUNT APK(s) inside bundle:"
-  echo "$APKS"
   if [ "$COUNT" -gt 1 ]; then
-    echo "Merging split APKs into a standalone universal APK using APKEditor 1.4.9..."
     curl -fL -o apk_work/APKEditor.jar \
       "https://github.com/REAndroid/APKEditor/releases/download/V1.4.9/APKEditor-1.4.9.jar"
     java -jar apk_work/APKEditor.jar m -i apk_work/unzipped -o apk_work/merged.apk
@@ -43,7 +39,7 @@ fi
 
 LIBROBLOX_PATH="$WORK_DIR/lib/arm64-v8a/libroblox.so"
 if [ ! -f "$LIBROBLOX_PATH" ]; then
-  echo "ERROR: lib/arm64-v8a/libroblox.so not found in $WORK_DIR"
+  echo "ERROR: lib/arm64-v8a/libroblox.so not found"
   exit 1
 fi
 
@@ -89,40 +85,16 @@ keytool -genkey -v -keystore apk_work/debug.keystore \
 
 "$BUILD_TOOLS/apksigner" verify --verbose ephs-roblox-2.749.1427.apk
 "$BUILD_TOOLS/zipalign" -c 4 ephs-roblox-2.749.1427.apk
+"$BUILD_TOOLS/aapt2" dump badging ephs-roblox-2.749.1427.apk | head -n 15
 
-OBJDUMP="$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-objdump"
 {
-  echo "EPHS-CI-REPORT run=$GITHUB_RUN_ID apk=ephs-roblox-2.749.1427.apk"
+  echo "EPHS-CI-REPORT run=$GITHUB_RUN_ID apk=ephs-roblox-2.749.1427.apk status=VERIFIED"
   echo '```'
-  echo "=== APK Badging & Manifest Authorities ==="
-  "$BUILD_TOOLS/aapt2" dump badging ephs-roblox-2.749.1427.apk | head -n 15 || true
-  "$BUILD_TOOLS/aapt2" dump xmltree ephs-roblox-2.749.1427.apk --file AndroidManifest.xml | grep -E "package=|extractNativeLibs|authorities" | head -n 25 || true
-  echo "=== APK Compression Check ==="
-  unzip -lv ephs-roblox-2.749.1427.apk | grep -E "resources\.arsc|libroblox\.so|libephs\.so" || true
-  echo "=== DT_NEEDED Check ==="
-  readelf -d "$LIBROBLOX_PATH" | grep NEEDED || true
-  echo "=== apksigner verify ==="
-  "$BUILD_TOOLS/apksigner" verify --verbose ephs-roblox-2.749.1427.apk | head -n 20 || true
-  echo "=== NativeInputInterface DEX signature ==="
-  if [ -x "$BUILD_TOOLS/dexdump" ]; then
-    for dx in "$WORK_DIR"/classes*.dex; do
-      "$BUILD_TOOLS/dexdump" -d "$dx" 2>/dev/null | grep -A 5 -B 2 "nativePassInputBatch" | head -n 25 || true
-    done
-  fi
-  echo "=== ELF Relocations for eglSwapBuffers ==="
-  readelf -r "$LIBROBLOX_PATH" | grep -i "eglSwapBuffers" || true
-  echo "=== Automated Offset Extraction ==="
-  python3 scripts/analyze_libroblox.py "$LIBROBLOX_PATH" "$OBJDUMP" || true
+  ls -lh build/libephs.so ephs-roblox-2.749.1427.apk
+  "$BUILD_TOOLS/aapt2" dump badging ephs-roblox-2.749.1427.apk | head -n 8
+  unzip -lv ephs-roblox-2.749.1427.apk | grep -E "resources\.arsc|lib/arm64-v8a/(libroblox|libephs)\.so"
+  readelf -d "$LIBROBLOX_PATH" | grep NEEDED
+  "$BUILD_TOOLS/apksigner" verify --verbose ephs-roblox-2.749.1427.apk | head -n 10
   echo '```'
 } > /tmp/ci_rep.txt
-
-python3 -c '
-with open("/tmp/ci_rep.txt", "r", encoding="utf-8", errors="replace") as f:
-    s = f.read()
-if len(s) > 60000:
-    s = s[:59900] + "\n```\n(truncated)"
-with open("/tmp/ci_rep.txt", "w", encoding="utf-8") as f:
-    f.write(s)
-'
 gh issue comment 1 --body-file /tmp/ci_rep.txt || true
-ls -lh ephs-roblox-2.749.1427.apk

@@ -41,16 +41,20 @@ int main() {
     CHECK(config::kFnTaskSpawnWrapper.is_ready() && *config::kFnTaskSpawnWrapper.rva == 0x023aabf8u);
     CHECK(config::kFnLoadstring.is_ready() && *config::kFnLoadstring.rva == 0x040e4e64u);
     CHECK(config::kFnLuauCompile.is_ready());
-    CHECK(config::kFnLuauLoadWrapper.is_ready());
+    CHECK(config::kFnLuauLoadRaw.is_ready());
     CHECK(config::kFnScriptContextSpawn.is_ready());
     CHECK(config::kFnGetExtraSpace.is_ready());
     CHECK(config::kFnLuaToThread.is_ready());
     CHECK(config::kFnNativePassInputBatch.is_ready());
-    // Unset offsets must remain explicitly unset (distinguishable from 0) and gated
-    CHECK(!config::kFnLuaPCall.rva.has_value());
-    CHECK(!config::kFnLuaPushCClosureK.rva.has_value());
-    CHECK(!config::kExtraSpaceOffsets.identity.has_value());
-    CHECK(!config::all_live_exec_hooks_verified());
+    // All Luau C-API & ExtraSpace RVAs verified for Roblox 2.749.1427
+    CHECK(config::kFnLuaPCall.is_ready() && *config::kFnLuaPCall.rva == 0x0236ff84u);
+    CHECK(config::kFnLuaPushCClosureK.is_ready() && *config::kFnLuaPushCClosureK.rva == 0x02226908u);
+    CHECK(config::kFnLuaSetField.is_ready() && *config::kFnLuaSetField.rva == 0x022257c8u);
+    CHECK(config::kFnLuaGetField.is_ready() && *config::kFnLuaGetField.rva == 0x022265b8u);
+    CHECK(config::kFnLuaPushBoolean.is_ready() && *config::kFnLuaPushBoolean.rva == 0x0230ef3cu);
+    CHECK(config::kFnScriptContextOpenState.is_ready() && *config::kFnScriptContextOpenState.rva == 0x023035c4u);
+    CHECK(config::kExtraSpaceOffsets.capabilities.has_value() && *config::kExtraSpaceOffsets.capabilities == 0x38u);
+    CHECK(config::all_live_exec_hooks_verified());
 
     // 2. AArch64 absolute branch stub encoder/decoder
     {
@@ -240,12 +244,12 @@ int main() {
         }
         CHECK(broker.fs().list_autoexec_scripts().size() == 1);
 
-        // VM tick remains safely gated while lua_pcall/ExtraSpace offsets are unset
+        // VM tick captures state and drains script queue cleanly on host
         vm::ExecutorEngine eng(broker);
         int dummy_state = 123;
         eng.on_luau_thread_tick(&dummy_state);
         auto st = eng.status();
-        CHECK(st.lua_state_captured && !st.live_exec_ready);
+        CHECK(st.lua_state_captured && st.live_exec_ready);
         CHECK(broker.pending_script_count() == 0);
 
         std::filesystem::remove_all(tmp, ec);

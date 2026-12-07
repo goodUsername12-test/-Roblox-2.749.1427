@@ -5,12 +5,15 @@
 #include "ephs/stealth_guard.hpp"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstring>
 #include <fstream>
 #include <mutex>
+#include <string>
 #include <thread>
+#include <vector>
 
 #ifdef __ANDROID__
 #include <EGL/egl.h>
@@ -41,6 +44,7 @@ std::mutex g_engine_mu;
 hook::HookManager* g_hooks = nullptr;
 ui::DeltaOverlayController* g_ui = nullptr;
 unc::RuntimeBroker* g_broker = nullptr;
+std::uintptr_t g_libroblox_base = 0;
 
 using FnEglSwapBuffers = EGLBoolean (*)(EGLDisplay, EGLSurface);
 FnEglSwapBuffers g_orig_egl_swap = nullptr;
@@ -50,8 +54,838 @@ std::uintptr_t g_orig_input_addr = 0;
 std::atomic<bool> g_input_hook_done{false};
 std::atomic<int> g_input_hook_attempts{0};
 
-using FnTaskSpawn = std::int64_t (*)(void*);
-std::uintptr_t g_task_spawn_addr = 0;
+using FnWaitingHybridStep = void (*)(void*, void*);
+FnWaitingHybridStep g_orig_waiting_step = nullptr;
+
+// Verified Luau / Roblox C-API function pointers (resolved from mod.base + verified RVA)
+constexpr int kLuaRegistryIndex = -10000;
+constexpr int kLuaGlobalsIndex = -10002;
+constexpr int kLuaMultRet = -1;
+
+constexpr int kLuaTNil = 0;
+constexpr int kLuaTBoolean = 1;
+constexpr int kLuaTNumber = 3;
+constexpr int kLuaTString = 5;
+constexpr int kLuaTTable = 6;
+constexpr int kLuaTFunction = 7;
+
+constexpr std::uint64_t kExecutorCapabilities = 0xFFFFFFFFFFFFFFFFULL;
+constexpr std::uint32_t kExecutorIdentity = 8u;
+
+using LuaCFunction = int (*)(void*);
+
+struct LuauApi {
+    void (*cpp_free)(void*) = nullptr;
+    void (*luau_compile)(void* out_std_str, const char* src, std::size_t len) = nullptr;
+    int (*luau_load_raw)(void* L, const char* chunk, const char* data, std::size_t size, int env) = nullptr;
+    int (*lua_pcall)(void* L, int nargs, int nresults, int errfunc) = nullptr;
+    int (*lua_gettop)(void* L) = nullptr;
+    void (*lua_settop)(void* L, int idx) = nullptr;
+    int (*lua_type)(void* L, int idx) = nullptr;
+    void* (*lua_index2addr)(void* L, int idx) = nullptr;
+    const char* (*lua_tolstring)(void* L, int idx, std::size_t* len) = nullptr;
+    void (*lua_pushlstring)(void* L, const char* s, std::size_t len) = nullptr;
+    void (*lua_pushstring)(void* L, const char* s) = nullptr;
+    void (*lua_pushnumber)(void* L, double n) = nullptr;
+    void (*lua_pushboolean)(void* L, int b) = nullptr;
+    void (*lua_pushnil)(void* L) = nullptr;
+    void (*lua_pushvalue)(void* L, int idx) = nullptr;
+    void (*lua_remove)(void* L, int idx) = nullptr;
+    void (*lua_insert)(void* L, int idx) = nullptr;
+    void (*lua_pushcclosurek)(void* L, LuaCFunction fn, const char* debugname, int nup, void* cont) = nullptr;
+    void (*lua_createtable)(void* L, int narray, int nrec) = nullptr;
+    void (*lua_setfield)(void* L, int idx, const char* k) = nullptr;
+    int (*lua_getfield)(void* L, int idx, const char* k) = nullptr;
+    void (*lua_settable)(void* L, int idx) = nullptr;
+    void* (*lua_newthread)(void* L) = nullptr;
+    void* (*get_extraspace)(void* L) = nullptr;
+    void* (*get_sec_ctx)(void* L) = nullptr;
+    void* (*script_ctx_open_state)(void* sc, std::uint64_t identity_arg, void** script_ptr) = nullptr;
+
+    bool valid = false;
+
+    void resolve(std::uintptr_t base) noexcept {
+        auto at = [base](const config::ResolvedRva& r) -> std::uintptr_t {
+            return r.is_ready() ? (base + *r.rva) : 0;
+        };
+        cpp_free = reinterpret_cast<decltype(cpp_free)>(at(config::kFnCppFree));
+        luau_compile = reinterpret_cast<decltype(luau_compile)>(at(config::kFnLuauCompile));
+        luau_load_raw = reinterpret_cast<decltype(luau_load_raw)>(at(config::kFnLuauLoadRaw));
+        lua_pcall = reinterpret_cast<decltype(lua_pcall)>(at(config::kFnLuaPCall));
+        lua_gettop = reinterpret_cast<decltype(lua_gettop)>(at(config::kFnLuaGetTop));
+        lua_settop = reinterpret_cast<decltype(lua_settop)>(at(config::kFnLuaSetTop));
+        lua_type = reinterpret_cast<decltype(lua_type)>(at(config::kFnLuaType));
+        lua_index2addr = reinterpret_cast<decltype(lua_index2addr)>(at(config::kFnLuaIndex2Addr));
+        lua_tolstring = reinterpret_cast<decltype(lua_tolstring)>(at(config::kFnLuaToLString));
+        lua_pushlstring = reinterpret_cast<decltype(lua_pushlstring)>(at(config::kFnLuaPushLString));
+        lua_pushstring = reinterpret_cast<decltype(lua_pushstring)>(at(config::kFnLuaPushString));
+        lua_pushnumber = reinterpret_cast<decltype(lua_pushnumber)>(at(config::kFnLuaPushNumber));
+        lua_pushboolean = reinterpret_cast<decltype(lua_pushboolean)>(at(config::kFnLuaPushBoolean));
+        lua_pushnil = reinterpret_cast<decltype(lua_pushnil)>(at(config::kFnLuaPushNil));
+        lua_pushvalue = reinterpret_cast<decltype(lua_pushvalue)>(at(config::kFnLuaPushValue));
+        lua_remove = reinterpret_cast<decltype(lua_remove)>(at(config::kFnLuaRemove));
+        lua_insert = reinterpret_cast<decltype(lua_insert)>(at(config::kFnLuaInsert));
+        lua_pushcclosurek = reinterpret_cast<decltype(lua_pushcclosurek)>(at(config::kFnLuaPushCClosureK));
+        lua_createtable = reinterpret_cast<decltype(lua_createtable)>(at(config::kFnLuaCreateTable));
+        lua_setfield = reinterpret_cast<decltype(lua_setfield)>(at(config::kFnLuaSetField));
+        lua_getfield = reinterpret_cast<decltype(lua_getfield)>(at(config::kFnLuaGetField));
+        lua_settable = reinterpret_cast<decltype(lua_settable)>(at(config::kFnLuaSetTable));
+        lua_newthread = reinterpret_cast<decltype(lua_newthread)>(at(config::kFnLuaNewThread));
+        get_extraspace = reinterpret_cast<decltype(get_extraspace)>(at(config::kFnGetExtraSpace));
+        get_sec_ctx = reinterpret_cast<decltype(get_sec_ctx)>(at(config::kFnGetSecCtx));
+        script_ctx_open_state = reinterpret_cast<decltype(script_ctx_open_state)>(at(config::kFnScriptContextOpenState));
+
+        valid = cpp_free && luau_compile && luau_load_raw && lua_pcall &&
+                lua_gettop && lua_settop && lua_type && lua_index2addr &&
+                lua_tolstring && lua_pushlstring && lua_pushstring &&
+                lua_pushnumber && lua_pushboolean && lua_pushnil &&
+                lua_pushvalue && lua_remove && lua_pushcclosurek &&
+                lua_createtable && lua_setfield && lua_getfield &&
+                lua_settable && lua_newthread && get_extraspace && get_sec_ctx && script_ctx_open_state;
+    }
+};
+
+LuauApi g_lua;
+void* g_registered_vm_state = nullptr;
+thread_local bool g_in_executor_call = false;
+
+std::string compile_luau_bytecode(std::string_view src) {
+    if (!g_lua.valid || src.empty()) return {};
+    alignas(16) std::array<std::uint8_t, 24> raw{};
+    g_lua.luau_compile(raw.data(), src.data(), src.size());
+
+    std::size_t len = 0;
+    const char* ptr = nullptr;
+    const bool is_long = (raw[0] & 1u) != 0;
+    if (!is_long) {
+        len = static_cast<std::size_t>(raw[0] >> 1);
+        ptr = reinterpret_cast<const char*>(raw.data() + 1);
+    } else {
+        std::memcpy(&len, raw.data() + 8, sizeof(len));
+        std::memcpy(&ptr, raw.data() + 16, sizeof(ptr));
+    }
+    std::string out;
+    if (ptr && len > 0 && len < (32u * 1024u * 1024u)) {
+        out.assign(ptr, len);
+    }
+    if (is_long && ptr) {
+        g_lua.cpp_free(const_cast<char*>(ptr));
+    }
+    return out;
+}
+
+void elevate_lua_state(void* L, std::uint32_t identity, std::uint64_t caps) noexcept {
+    if (!L || !g_lua.valid) return;
+    if (void* es = g_lua.get_extraspace(L)) {
+        if (config::kExtraSpaceOffsets.capabilities.has_value()) {
+            *reinterpret_cast<std::uint64_t*>(
+                reinterpret_cast<std::uintptr_t>(es) + *config::kExtraSpaceOffsets.capabilities) = caps;
+        }
+    }
+    if (void* sec = g_lua.get_sec_ctx(L)) {
+        *reinterpret_cast<std::uint32_t*>(
+            reinterpret_cast<std::uintptr_t>(sec) + config::kSecCtxIdentityOffset) = identity;
+        *reinterpret_cast<std::uint64_t*>(
+            reinterpret_cast<std::uintptr_t>(sec) + config::kSecCtxCapsOffset) = caps;
+    }
+}
+
+std::string read_lua_str(void* L, int idx) {
+    std::size_t len = 0;
+    const char* s = g_lua.lua_tolstring(L, idx, &len);
+    return (s && len > 0) ? std::string(s, len) : std::string();
+}
+
+bool read_lua_bool(void* L, int idx) noexcept {
+    void* tv = g_lua.lua_index2addr(L, idx);
+    if (!tv) return false;
+    const int tt = *reinterpret_cast<const int*>(reinterpret_cast<std::uintptr_t>(tv) + 0x0c);
+    if (tt == kLuaTNil) return false;
+    if (tt == kLuaTBoolean) return *reinterpret_cast<const int*>(tv) != 0;
+    return true;
+}
+
+double read_lua_number(void* L, int idx, bool* ok = nullptr) noexcept {
+    void* tv = g_lua.lua_index2addr(L, idx);
+    if (!tv) {
+        if (ok) *ok = false;
+        return 0.0;
+    }
+    const int tt = *reinterpret_cast<const int*>(reinterpret_cast<std::uintptr_t>(tv) + 0x0c);
+    if (tt != kLuaTNumber) {
+        if (ok) *ok = false;
+        return 0.0;
+    }
+    if (ok) *ok = true;
+    return *reinterpret_cast<const double*>(tv);
+}
+
+bool read_vec2_field(void* L, int tbl_idx, drawing::Vec2& out) noexcept {
+    const int t = g_lua.lua_type(L, tbl_idx);
+    if (t != kLuaTTable && t != 8 && t != 12) return false;
+    g_lua.lua_getfield(L, tbl_idx, "X");
+    bool ok_x = false;
+    double x = read_lua_number(L, -1, &ok_x);
+    g_lua.lua_settop(L, -2);
+    g_lua.lua_getfield(L, tbl_idx, "Y");
+    bool ok_y = false;
+    double y = read_lua_number(L, -1, &ok_y);
+    g_lua.lua_settop(L, -2);
+    if (!ok_x || !ok_y) return false;
+    out.x = static_cast<float>(x);
+    out.y = static_cast<float>(y);
+    return drawing::validate_finite_vec2(out);
+}
+
+bool read_color3_field(void* L, int val_idx, drawing::Color4& out) noexcept {
+    const int t = g_lua.lua_type(L, val_idx);
+    if (t != kLuaTTable && t != 8 && t != 12) return false;
+    g_lua.lua_getfield(L, val_idx, "R");
+    bool ok_r = false;
+    double r = read_lua_number(L, -1, &ok_r);
+    g_lua.lua_settop(L, -2);
+    g_lua.lua_getfield(L, val_idx, "G");
+    bool ok_g = false;
+    double g = read_lua_number(L, -1, &ok_g);
+    g_lua.lua_settop(L, -2);
+    g_lua.lua_getfield(L, val_idx, "B");
+    bool ok_b = false;
+    double b = read_lua_number(L, -1, &ok_b);
+    g_lua.lua_settop(L, -2);
+    if (!ok_r || !ok_g || !ok_b) return false;
+    out.r = static_cast<float>(r);
+    out.g = static_cast<float>(g);
+    out.b = static_cast<float>(b);
+    return true;
+}
+
+// --- UNC C-Functions ---
+
+int unc_identifyexecutor(void* L) {
+    g_lua.lua_pushlstring(L, config::kExecutorName.data(), config::kExecutorName.size());
+    g_lua.lua_pushlstring(L, config::kExecutorVersion.data(), config::kExecutorVersion.size());
+    return 2;
+}
+
+int unc_getexecutorname(void* L) {
+    g_lua.lua_pushlstring(L, config::kExecutorName.data(), config::kExecutorName.size());
+    return 1;
+}
+
+int unc_checkcaller(void* L) {
+    bool is_exec = g_in_executor_call;
+    if (!is_exec && L) {
+        if (void* es = g_lua.get_extraspace(L)) {
+            if (config::kExtraSpaceOffsets.capabilities.has_value()) {
+                auto caps = *reinterpret_cast<const std::uint64_t*>(
+                    reinterpret_cast<std::uintptr_t>(es) + *config::kExtraSpaceOffsets.capabilities);
+                is_exec = (caps == kExecutorCapabilities);
+            }
+        }
+    }
+    g_lua.lua_pushboolean(L, is_exec ? 1 : 0);
+    return 1;
+}
+
+int unc_getgenv(void* L) {
+    g_lua.lua_getfield(L, kLuaRegistryIndex, "_EPHS_GENV");
+    if (g_lua.lua_type(L, -1) != kLuaTTable) {
+        g_lua.lua_settop(L, -2);
+        g_lua.lua_createtable(L, 0, 16);
+        g_lua.lua_pushvalue(L, -1);
+        g_lua.lua_setfield(L, kLuaRegistryIndex, "_EPHS_GENV");
+    }
+    return 1;
+}
+
+int unc_getrenv(void* L) {
+    g_lua.lua_pushvalue(L, kLuaGlobalsIndex);
+    return 1;
+}
+
+int unc_getthreadidentity(void* L) {
+    std::uint32_t id = 0;
+    if (void* sec = g_lua.get_sec_ctx(L)) {
+        id = *reinterpret_cast<const std::uint32_t*>(
+            reinterpret_cast<std::uintptr_t>(sec) + config::kSecCtxIdentityOffset);
+    }
+    g_lua.lua_pushnumber(L, static_cast<double>(id));
+    return 1;
+}
+
+int unc_setthreadidentity(void* L) {
+    bool ok = false;
+    double n = read_lua_number(L, 1, &ok);
+    if (ok && n >= 0.0 && n <= 16.0) {
+        elevate_lua_state(L, static_cast<std::uint32_t>(n), kExecutorCapabilities);
+    }
+    return 0;
+}
+
+int unc_loadstring(void* L) {
+    std::string src = read_lua_str(L, 1);
+    std::string chunk = "@EPHS";
+    if (g_lua.lua_gettop(L) >= 2 && g_lua.lua_type(L, 2) == kLuaTString) {
+        std::string c = read_lua_str(L, 2);
+        if (!c.empty()) chunk = std::move(c);
+    }
+    if (src.empty()) {
+        g_lua.lua_pushnil(L);
+        g_lua.lua_pushstring(L, "empty source");
+        return 2;
+    }
+    std::string bc = compile_luau_bytecode(src);
+    if (!unc::is_plausible_luau_bytecode(bc)) {
+        g_lua.lua_pushnil(L);
+        std::string err = bc.size() > 1 ? bc.substr(1) : "compile error";
+        g_lua.lua_pushlstring(L, err.data(), err.size());
+        return 2;
+    }
+    elevate_lua_state(L, kExecutorIdentity, kExecutorCapabilities);
+    if (g_lua.luau_load_raw(L, chunk.c_str(), bc.data(), bc.size(), 0) != 0) {
+        g_lua.lua_pushnil(L);
+        g_lua.lua_insert(L, -2);
+        return 2;
+    }
+    return 1;
+}
+
+int unc_setreadonly(void* L) {
+    void* tv = g_lua.lua_index2addr(L, 1);
+    if (tv && *reinterpret_cast<const int*>(reinterpret_cast<std::uintptr_t>(tv) + 0x0c) == kLuaTTable) {
+        std::uintptr_t tbl = *reinterpret_cast<const std::uintptr_t*>(tv);
+        if (tbl) {
+            *reinterpret_cast<std::uint8_t*>(tbl + config::kTableReadOnlyOffset) = read_lua_bool(L, 2) ? 1 : 0;
+        }
+    }
+    return 0;
+}
+
+int unc_isreadonly(void* L) {
+    bool ro = false;
+    void* tv = g_lua.lua_index2addr(L, 1);
+    if (tv && *reinterpret_cast<const int*>(reinterpret_cast<std::uintptr_t>(tv) + 0x0c) == kLuaTTable) {
+        std::uintptr_t tbl = *reinterpret_cast<const std::uintptr_t*>(tv);
+        if (tbl) {
+            ro = (*reinterpret_cast<const std::uint8_t*>(tbl + config::kTableReadOnlyOffset) != 0);
+        }
+    }
+    g_lua.lua_pushboolean(L, ro ? 1 : 0);
+    return 1;
+}
+
+int unc_getrawmetatable(void* L) {
+    if (g_lua.lua_gettop(L) < 1) {
+        g_lua.lua_pushnil(L);
+        return 1;
+    }
+    g_lua.lua_getfield(L, kLuaGlobalsIndex, "debug");
+    if (g_lua.lua_type(L, -1) != kLuaTTable) {
+        g_lua.lua_settop(L, -2);
+        g_lua.lua_pushnil(L);
+        return 1;
+    }
+    g_lua.lua_getfield(L, -1, "getmetatable");
+    g_lua.lua_remove(L, -2);
+    if (g_lua.lua_type(L, -1) != kLuaTFunction) {
+        g_lua.lua_settop(L, -2);
+        g_lua.lua_pushnil(L);
+        return 1;
+    }
+    g_lua.lua_pushvalue(L, 1);
+    if (g_lua.lua_pcall(L, 1, 1, 0) != 0) {
+        g_lua.lua_settop(L, -2);
+        g_lua.lua_pushnil(L);
+    }
+    return 1;
+}
+
+int unc_setrawmetatable(void* L) {
+    if (g_lua.lua_gettop(L) < 2) return 0;
+    g_lua.lua_getfield(L, kLuaGlobalsIndex, "debug");
+    if (g_lua.lua_type(L, -1) != kLuaTTable) {
+        g_lua.lua_settop(L, -2);
+        return 0;
+    }
+    g_lua.lua_getfield(L, -1, "setmetatable");
+    g_lua.lua_remove(L, -2);
+    if (g_lua.lua_type(L, -1) != kLuaTFunction) {
+        g_lua.lua_settop(L, -2);
+        return 0;
+    }
+    g_lua.lua_pushvalue(L, 1);
+    g_lua.lua_pushvalue(L, 2);
+    if (g_lua.lua_pcall(L, 2, 1, 0) != 0) {
+        g_lua.lua_settop(L, -2);
+        g_lua.lua_pushvalue(L, 1);
+    }
+    return 1;
+}
+
+int unc_cloneref(void* L) {
+    if (g_lua.lua_gettop(L) < 1) {
+        g_lua.lua_pushnil(L);
+        return 1;
+    }
+    g_lua.lua_pushvalue(L, 1);
+    return 1;
+}
+
+int unc_gethui(void* L) {
+    const int top = g_lua.lua_gettop(L);
+    g_lua.lua_getfield(L, kLuaGlobalsIndex, "game");
+    if (g_lua.lua_type(L, -1) != kLuaTNil) {
+        g_lua.lua_getfield(L, -1, "GetService");
+        if (g_lua.lua_type(L, -1) == kLuaTFunction) {
+            g_lua.lua_pushvalue(L, -2);
+            g_lua.lua_pushstring(L, "CoreGui");
+            if (g_lua.lua_pcall(L, 2, 1, 0) == 0) {
+                g_lua.lua_remove(L, -2);
+                return 1;
+            }
+        }
+    }
+    g_lua.lua_settop(L, top);
+    g_lua.lua_createtable(L, 0, 0);
+    return 1;
+}
+
+int unc_readfile(void* L) {
+    if (!g_broker) { g_lua.lua_pushnil(L); return 1; }
+    std::string content, err;
+    if (!g_broker->fs().read_file(read_lua_str(L, 1), content, &err)) {
+        g_lua.lua_pushnil(L);
+        return 1;
+    }
+    g_lua.lua_pushlstring(L, content.data(), content.size());
+    return 1;
+}
+
+int unc_writefile(void* L) {
+    if (g_broker) {
+        g_broker->fs().write_file(read_lua_str(L, 1), read_lua_str(L, 2));
+    }
+    return 0;
+}
+
+int unc_appendfile(void* L) {
+    if (g_broker) {
+        g_broker->fs().append_file(read_lua_str(L, 1), read_lua_str(L, 2));
+    }
+    return 0;
+}
+
+int unc_isfile(void* L) {
+    bool ok = g_broker && g_broker->fs().is_file(read_lua_str(L, 1));
+    g_lua.lua_pushboolean(L, ok ? 1 : 0);
+    return 1;
+}
+
+int unc_isfolder(void* L) {
+    bool ok = g_broker && g_broker->fs().is_folder(read_lua_str(L, 1));
+    g_lua.lua_pushboolean(L, ok ? 1 : 0);
+    return 1;
+}
+
+int unc_makefolder(void* L) {
+    if (g_broker) g_broker->fs().make_folder(read_lua_str(L, 1));
+    return 0;
+}
+
+int unc_delfile(void* L) {
+    if (g_broker) g_broker->fs().delete_file(read_lua_str(L, 1));
+    return 0;
+}
+
+int unc_delfolder(void* L) {
+    if (g_broker) g_broker->fs().delete_folder(read_lua_str(L, 1));
+    return 0;
+}
+
+int unc_listfiles(void* L) {
+    g_lua.lua_createtable(L, 0, 0);
+    if (!g_broker) return 1;
+    std::string dir = (g_lua.lua_gettop(L) >= 2 && g_lua.lua_type(L, 1) == kLuaTString) ? read_lua_str(L, 1) : "";
+    auto items = g_broker->fs().list_files(dir);
+    for (std::size_t i = 0; i < items.size(); ++i) {
+        g_lua.lua_pushnumber(L, static_cast<double>(i + 1));
+        g_lua.lua_pushlstring(L, items[i].data(), items[i].size());
+        g_lua.lua_settable(L, -3);
+    }
+    return 1;
+}
+
+int unc_loadfile(void* L) {
+    if (!g_broker) { g_lua.lua_pushnil(L); return 1; }
+    std::string path = read_lua_str(L, 1);
+    std::string content, err;
+    if (!g_broker->fs().read_file(path, content, &err)) {
+        g_lua.lua_pushnil(L);
+        g_lua.lua_pushlstring(L, err.data(), err.size());
+        return 2;
+    }
+    std::string bc = compile_luau_bytecode(content);
+    if (!unc::is_plausible_luau_bytecode(bc)) {
+        g_lua.lua_pushnil(L);
+        g_lua.lua_pushstring(L, "compile error");
+        return 2;
+    }
+    std::string chunk = "@" + path;
+    if (g_lua.luau_load_raw(L, chunk.c_str(), bc.data(), bc.size(), 0) != 0) {
+        g_lua.lua_pushnil(L);
+        g_lua.lua_insert(L, -2);
+        return 2;
+    }
+    return 1;
+}
+
+int unc_b64_encode(void* L) {
+    std::string out = unc::base64_encode(read_lua_str(L, 1));
+    g_lua.lua_pushlstring(L, out.data(), out.size());
+    return 1;
+}
+
+int unc_b64_decode(void* L) {
+    auto out = unc::base64_decode(read_lua_str(L, 1));
+    if (!out.has_value()) {
+        g_lua.lua_pushnil(L);
+        return 1;
+    }
+    g_lua.lua_pushlstring(L, out->data(), out->size());
+    return 1;
+}
+
+int unc_sha256_hash(void* L) {
+    std::string hex = unc::sha256_hex(read_lua_str(L, 1));
+    g_lua.lua_pushlstring(L, hex.data(), hex.size());
+    return 1;
+}
+
+int unc_xor_cipher(void* L) {
+    std::string out = unc::xor_stream_cipher(read_lua_str(L, 1), read_lua_str(L, 2));
+    g_lua.lua_pushlstring(L, out.data(), out.size());
+    return 1;
+}
+
+int unc_rconsoleprint(void* L) {
+    if (g_broker) g_broker->log("INFO", read_lua_str(L, 1));
+    return 0;
+}
+int unc_rconsolewarn(void* L) {
+    if (g_broker) g_broker->log("WARN", read_lua_str(L, 1));
+    return 0;
+}
+int unc_rconsoleerr(void* L) {
+    if (g_broker) g_broker->log("ERR", read_lua_str(L, 1));
+    return 0;
+}
+int unc_rconsoleclear(void*) {
+    if (g_broker) g_broker->clear_logs();
+    return 0;
+}
+
+int unc_setclipboard(void* L) {
+    std::string txt = read_lua_str(L, 1);
+    android::set_clipboard_text(txt);
+    return 0;
+}
+
+int unc_drawing_remove(void* L) {
+    if (!g_broker) return 0;
+    g_lua.lua_getfield(L, 1, "__id");
+    bool ok = false;
+    double id_d = read_lua_number(L, -1, &ok);
+    g_lua.lua_settop(L, -2);
+    if (ok && id_d > 0.0) {
+        g_broker->drawings().remove(static_cast<std::uint64_t>(id_d));
+    }
+    return 0;
+}
+
+int unc_drawing_index(void* L) {
+    std::string key = read_lua_str(L, 2);
+    if (key == "Remove" || key == "Destroy") {
+        g_lua.lua_pushcclosurek(L, &unc_drawing_remove, "Drawing.Remove", 0, nullptr);
+        return 1;
+    }
+    g_lua.lua_getfield(L, 1, "__store");
+    if (g_lua.lua_type(L, -1) == kLuaTTable) {
+        g_lua.lua_getfield(L, -1, key.c_str());
+        g_lua.lua_remove(L, -2);
+        return 1;
+    }
+    g_lua.lua_settop(L, -2);
+    g_lua.lua_pushnil(L);
+    return 1;
+}
+
+int unc_drawing_newindex(void* L) {
+    if (!g_broker) return 0;
+    g_lua.lua_getfield(L, 1, "__id");
+    bool ok_id = false;
+    double id_d = read_lua_number(L, -1, &ok_id);
+    g_lua.lua_settop(L, -2);
+    if (!ok_id || id_d <= 0.0) return 0;
+
+    const std::uint64_t id = static_cast<std::uint64_t>(id_d);
+    drawing::DrawingObject obj{};
+    if (!g_broker->drawings().get(id, obj)) return 0;
+
+    std::string key = read_lua_str(L, 2);
+    if (key == "Visible") obj.visible = read_lua_bool(L, 3);
+    else if (key == "Filled") obj.filled = read_lua_bool(L, 3);
+    else if (key == "Center") obj.center_text = read_lua_bool(L, 3);
+    else if (key == "Outline") obj.outline = read_lua_bool(L, 3);
+    else if (key == "ZIndex") obj.z_index = static_cast<int>(read_lua_number(L, 3));
+    else if (key == "Thickness") obj.thickness = static_cast<float>(read_lua_number(L, 3));
+    else if (key == "NumSides") obj.num_sides = static_cast<int>(read_lua_number(L, 3));
+    else if (key == "Radius") obj.radius = static_cast<float>(read_lua_number(L, 3));
+    else if (key == "Size") {
+        if (g_lua.lua_type(L, 3) == kLuaTNumber) obj.text_size = static_cast<float>(read_lua_number(L, 3));
+        else read_vec2_field(L, 3, obj.size);
+    }
+    else if (key == "Transparency") obj.color.a = static_cast<float>(read_lua_number(L, 3));
+    else if (key == "Text") obj.text = read_lua_str(L, 3);
+    else if (key == "Color") read_color3_field(L, 3, obj.color);
+    else if (key == "OutlineColor") read_color3_field(L, 3, obj.outline_color);
+    else if (key == "Position") read_vec2_field(L, 3, obj.position);
+    else if (key == "From") read_vec2_field(L, 3, obj.from);
+    else if (key == "To") read_vec2_field(L, 3, obj.to);
+    else if (key == "PointA") read_vec2_field(L, 3, obj.point_a);
+    else if (key == "PointB") read_vec2_field(L, 3, obj.point_b);
+    else if (key == "PointC") read_vec2_field(L, 3, obj.point_c);
+    else if (key == "PointD") read_vec2_field(L, 3, obj.point_d);
+
+    g_broker->drawings().update(id, obj);
+
+    g_lua.lua_getfield(L, 1, "__store");
+    if (g_lua.lua_type(L, -1) == kLuaTTable) {
+        g_lua.lua_pushvalue(L, 3);
+        g_lua.lua_setfield(L, -2, key.c_str());
+    }
+    g_lua.lua_settop(L, -2);
+    return 0;
+}
+
+int unc_drawing_new(void* L) {
+    if (!g_broker) { g_lua.lua_pushnil(L); return 1; }
+    std::string kind = read_lua_str(L, 1);
+    drawing::PrimitiveType pt = drawing::PrimitiveType::Square;
+    if (kind == "Line") pt = drawing::PrimitiveType::Line;
+    else if (kind == "Text") pt = drawing::PrimitiveType::Text;
+    else if (kind == "Circle") pt = drawing::PrimitiveType::Circle;
+    else if (kind == "Square") pt = drawing::PrimitiveType::Square;
+    else if (kind == "Quad") pt = drawing::PrimitiveType::Quad;
+    else if (kind == "Triangle") pt = drawing::PrimitiveType::Triangle;
+    else if (kind == "Image") pt = drawing::PrimitiveType::Image;
+    else {
+        g_lua.lua_pushnil(L);
+        return 1;
+    }
+
+    const std::uint64_t id = g_broker->drawings().create(pt);
+    g_lua.lua_createtable(L, 0, 2);
+    g_lua.lua_pushnumber(L, static_cast<double>(id));
+    g_lua.lua_setfield(L, -2, "__id");
+    g_lua.lua_createtable(L, 0, 8);
+    g_lua.lua_pushboolean(L, 1);
+    g_lua.lua_setfield(L, -2, "Visible");
+    g_lua.lua_setfield(L, -2, "__store");
+
+    // Attach metatable using global setmetatable(obj, mt)
+    g_lua.lua_getfield(L, kLuaGlobalsIndex, "setmetatable");
+    if (g_lua.lua_type(L, -1) == kLuaTFunction) {
+        g_lua.lua_pushvalue(L, -2);
+        g_lua.lua_createtable(L, 0, 2);
+        g_lua.lua_pushcclosurek(L, &unc_drawing_index, "Drawing.__index", 0, nullptr);
+        g_lua.lua_setfield(L, -2, "__index");
+        g_lua.lua_pushcclosurek(L, &unc_drawing_newindex, "Drawing.__newindex", 0, nullptr);
+        g_lua.lua_setfield(L, -2, "__newindex");
+        if (g_lua.lua_pcall(L, 2, 1, 0) != 0) {
+            g_lua.lua_settop(L, -2);
+        } else {
+            g_lua.lua_remove(L, -2);
+        }
+    } else {
+        g_lua.lua_settop(L, -2);
+    }
+    return 1;
+}
+
+int unc_cleardrawcache(void*) {
+    if (g_broker) g_broker->drawings().clear_all();
+    return 0;
+}
+
+int unc_isrenderobj(void* L) {
+    bool is_ro = false;
+    if (g_broker && g_lua.lua_type(L, 1) == kLuaTTable) {
+        g_lua.lua_getfield(L, 1, "__id");
+        bool ok = false;
+        double id_d = read_lua_number(L, -1, &ok);
+        g_lua.lua_settop(L, -2);
+        if (ok && id_d > 0.0) {
+            is_ro = g_broker->drawings().exists(static_cast<std::uint64_t>(id_d));
+        }
+    }
+    g_lua.lua_pushboolean(L, is_ro ? 1 : 0);
+    return 1;
+}
+
+void set_global_and_genv(void* L, const char* name) {
+    g_lua.lua_pushvalue(L, -1);
+    g_lua.lua_setfield(L, kLuaGlobalsIndex, name);
+    g_lua.lua_getfield(L, kLuaRegistryIndex, "_EPHS_GENV");
+    if (g_lua.lua_type(L, -1) == kLuaTTable) {
+        g_lua.lua_pushvalue(L, -2);
+        g_lua.lua_setfield(L, -2, name);
+    }
+    g_lua.lua_settop(L, -3);
+}
+
+void register_unc_fn(void* L, const char* name, LuaCFunction fn) {
+    g_lua.lua_pushcclosurek(L, fn, name, 0, nullptr);
+    set_global_and_genv(L, name);
+}
+
+void register_unc_environment(void* L) {
+    if (!L || !g_lua.valid) return;
+    const int top = g_lua.lua_gettop(L);
+
+    g_lua.lua_getfield(L, kLuaRegistryIndex, "_EPHS_GENV");
+    if (g_lua.lua_type(L, -1) != kLuaTTable) {
+        g_lua.lua_settop(L, -2);
+        g_lua.lua_createtable(L, 0, 32);
+        g_lua.lua_setfield(L, kLuaRegistryIndex, "_EPHS_GENV");
+    } else {
+        g_lua.lua_settop(L, -2);
+    }
+
+    register_unc_fn(L, "identifyexecutor", &unc_identifyexecutor);
+    register_unc_fn(L, "getexecutorname", &unc_getexecutorname);
+    register_unc_fn(L, "checkcaller", &unc_checkcaller);
+    register_unc_fn(L, "getgenv", &unc_getgenv);
+    register_unc_fn(L, "getrenv", &unc_getrenv);
+    register_unc_fn(L, "getthreadidentity", &unc_getthreadidentity);
+    register_unc_fn(L, "setthreadidentity", &unc_setthreadidentity);
+    register_unc_fn(L, "getidentity", &unc_getthreadidentity);
+    register_unc_fn(L, "setidentity", &unc_setthreadidentity);
+    register_unc_fn(L, "loadstring", &unc_loadstring);
+    register_unc_fn(L, "setreadonly", &unc_setreadonly);
+    register_unc_fn(L, "isreadonly", &unc_isreadonly);
+    register_unc_fn(L, "getrawmetatable", &unc_getrawmetatable);
+    register_unc_fn(L, "setrawmetatable", &unc_setrawmetatable);
+    register_unc_fn(L, "cloneref", &unc_cloneref);
+    register_unc_fn(L, "gethui", &unc_gethui);
+
+    register_unc_fn(L, "readfile", &unc_readfile);
+    register_unc_fn(L, "writefile", &unc_writefile);
+    register_unc_fn(L, "appendfile", &unc_appendfile);
+    register_unc_fn(L, "isfile", &unc_isfile);
+    register_unc_fn(L, "isfolder", &unc_isfolder);
+    register_unc_fn(L, "makefolder", &unc_makefolder);
+    register_unc_fn(L, "delfile", &unc_delfile);
+    register_unc_fn(L, "delfolder", &unc_delfolder);
+    register_unc_fn(L, "listfiles", &unc_listfiles);
+    register_unc_fn(L, "loadfile", &unc_loadfile);
+
+    register_unc_fn(L, "base64_encode", &unc_b64_encode);
+    register_unc_fn(L, "base64_decode", &unc_b64_decode);
+    register_unc_fn(L, "rconsoleprint", &unc_rconsoleprint);
+    register_unc_fn(L, "rconsoleinfo", &unc_rconsoleprint);
+    register_unc_fn(L, "rconsolewarn", &unc_rconsolewarn);
+    register_unc_fn(L, "rconsoleerr", &unc_rconsoleerr);
+    register_unc_fn(L, "rconsoleclear", &unc_rconsoleclear);
+    register_unc_fn(L, "setclipboard", &unc_setclipboard);
+    register_unc_fn(L, "cleardrawcache", &unc_cleardrawcache);
+    register_unc_fn(L, "isrenderobj", &unc_isrenderobj);
+
+    // crypt table
+    g_lua.lua_createtable(L, 0, 6);
+    g_lua.lua_pushcclosurek(L, &unc_b64_encode, "crypt.base64encode", 0, nullptr);
+    g_lua.lua_setfield(L, -2, "base64encode");
+    g_lua.lua_pushcclosurek(L, &unc_b64_decode, "crypt.base64decode", 0, nullptr);
+    g_lua.lua_setfield(L, -2, "base64decode");
+    g_lua.lua_pushcclosurek(L, &unc_sha256_hash, "crypt.hash", 0, nullptr);
+    g_lua.lua_setfield(L, -2, "hash");
+    g_lua.lua_pushcclosurek(L, &unc_xor_cipher, "crypt.encrypt", 0, nullptr);
+    g_lua.lua_setfield(L, -2, "encrypt");
+    g_lua.lua_pushcclosurek(L, &unc_xor_cipher, "crypt.decrypt", 0, nullptr);
+    g_lua.lua_setfield(L, -2, "decrypt");
+    set_global_and_genv(L, "crypt");
+
+    // Drawing table
+    g_lua.lua_createtable(L, 0, 2);
+    g_lua.lua_pushcclosurek(L, &unc_drawing_new, "Drawing.new", 0, nullptr);
+    g_lua.lua_setfield(L, -2, "new");
+    g_lua.lua_createtable(L, 0, 4);
+    g_lua.lua_pushnumber(L, 0.0); g_lua.lua_setfield(L, -2, "UI");
+    g_lua.lua_pushnumber(L, 1.0); g_lua.lua_setfield(L, -2, "System");
+    g_lua.lua_pushnumber(L, 2.0); g_lua.lua_setfield(L, -2, "Plex");
+    g_lua.lua_pushnumber(L, 3.0); g_lua.lua_setfield(L, -2, "Monospace");
+    g_lua.lua_setfield(L, -2, "Fonts");
+    set_global_and_genv(L, "Drawing");
+
+    g_lua.lua_settop(L, top);
+}
+
+void execute_luau_source(void* L, const std::string& name, const std::string& source) {
+    if (!L || !g_lua.valid || source.empty()) return;
+
+    const std::string bytecode = compile_luau_bytecode(source);
+    if (!unc::is_plausible_luau_bytecode(bytecode)) {
+        std::string err = bytecode.size() > 1 ? bytecode.substr(1) : "Luau compile failed";
+        if (g_broker) g_broker->log("ERR", "[" + name + "] " + err);
+        return;
+    }
+
+    const int saved_top = g_lua.lua_gettop(L);
+    g_in_executor_call = true;
+    elevate_lua_state(L, kExecutorIdentity, kExecutorCapabilities);
+
+    std::string chunk = "@" + name;
+    // Prefer Roblox task.spawn(child_thread) with elevated ExtraSpace so async scripts & task.wait() work
+    bool spawned = false;
+    g_lua.lua_getfield(L, kLuaGlobalsIndex, "task");
+    if (g_lua.lua_type(L, -1) == kLuaTTable) {
+        g_lua.lua_getfield(L, -1, "spawn");
+        g_lua.lua_remove(L, -2);
+        if (g_lua.lua_type(L, -1) == kLuaTFunction) {
+            void* child_L = g_lua.lua_newthread(L);
+            if (child_L) {
+                elevate_lua_state(child_L, kExecutorIdentity, kExecutorCapabilities);
+                if (g_lua.luau_load_raw(child_L, chunk.c_str(), bytecode.data(), bytecode.size(), 0) != 0) {
+                    std::string err = read_lua_str(child_L, -1);
+                    if (g_broker) g_broker->log("ERR", "[" + name + "] load: " + err);
+                    g_lua.lua_settop(L, saved_top);
+                    g_in_executor_call = false;
+                    return;
+                }
+                spawned = true;
+            }
+        }
+    }
+    if (!spawned) {
+        g_lua.lua_settop(L, saved_top);
+        if (g_lua.luau_load_raw(L, chunk.c_str(), bytecode.data(), bytecode.size(), 0) != 0) {
+            std::string err = read_lua_str(L, -1);
+            if (g_broker) g_broker->log("ERR", "[" + name + "] load: " + err);
+            g_lua.lua_settop(L, saved_top);
+            g_in_executor_call = false;
+            return;
+        }
+    }
+
+    const int nargs = spawned ? 1 : 0;
+    if (g_lua.lua_pcall(L, nargs, 0, 0) != 0) {
+        std::string err = read_lua_str(L, -1);
+        if (g_broker) g_broker->log("ERR", "[" + name + "] runtime: " + err);
+    } else if (g_broker) {
+        g_broker->log("INFO", "Executed '" + name + "' cleanly.");
+    }
+    g_lua.lua_settop(L, saved_top);
+    g_in_executor_call = false;
+}
 
 struct GlOverlayProgram {
     GLuint program = 0;
@@ -240,7 +1074,7 @@ bool try_install_jni_input_hook() {
 EGLBoolean hooked_egl_swap_buffers(EGLDisplay dpy, EGLSurface surf) {
     if (!g_input_hook_done.load(std::memory_order_acquire)) {
         int tries = g_input_hook_attempts.fetch_add(1, std::memory_order_relaxed);
-        if (tries < 20 && (tries == 0 || (tries % 5 == 0))) {
+        if (tries < 30 && (tries == 0 || (tries % 5 == 0))) {
             if (try_install_jni_input_hook() && g_broker) {
                 g_broker->log("INFO", "Installed JNI NativeInputInterface touch hook.");
             }
@@ -293,17 +1127,26 @@ EGLBoolean hooked_egl_swap_buffers(EGLDisplay dpy, EGLSurface surf) {
     return g_orig_egl_swap ? g_orig_egl_swap(dpy, surf) : EGL_FALSE;
 }
 
-std::int64_t hooked_task_spawn(void* lua_state) {
-    if (lua_state && g_active_engine) {
-        g_active_engine->on_luau_thread_tick(lua_state);
+void hooked_waiting_hybrid_step(void* job, void* stats) {
+    if (g_orig_waiting_step) {
+        g_orig_waiting_step(job, stats);
     }
-    std::int64_t ret = 0;
-    if (g_hooks && g_task_spawn_addr != 0) {
-        g_hooks->restore_one(g_task_spawn_addr);
-        ret = reinterpret_cast<FnTaskSpawn>(g_task_spawn_addr)(lua_state);
-        g_hooks->rearm_one(g_task_spawn_addr);
-    }
-    return ret;
+    if (!job || !g_lua.valid || !g_active_engine) return;
+
+    void* sc = *reinterpret_cast<void**>(
+        reinterpret_cast<std::uintptr_t>(job) + config::kWaitingHybridJobScriptContextOffset);
+    if (!sc) return;
+
+    const auto shutdown_flag = *reinterpret_cast<const std::int32_t*>(
+        reinterpret_cast<std::uintptr_t>(sc) + config::kScriptContextShutdownFlagOffset);
+    if (shutdown_flag >= 3) return;
+
+    void* null_script = nullptr;
+    void* L = g_lua.script_ctx_open_state(sc, 0, &null_script);
+    if (!L) return;
+
+    if (!g_lua.get_extraspace(L)) return;
+    g_active_engine->on_luau_thread_tick(L);
 }
 
 void perm_prompt_cb(void*) {
@@ -325,9 +1168,7 @@ std::string clip_paste_cb(void*) {
 ExecutorEngine::ExecutorEngine(unc::RuntimeBroker& broker) : broker_(broker) {
     status_.live_exec_ready = config::all_live_exec_hooks_verified();
     if (!status_.live_exec_ready) {
-        status_.gate_reason =
-            "GATED: task.spawn (0x023aabf8) / loadstring (0x040e4e64) / LuauCompile / LuauLoad RVAs verified for 2.749.1427, "
-            "waiting for lua_pcall, lua_pushcclosurek, lua_setfield, and ExtraSpace::identity/capabilities from full libroblox.so.";
+        status_.gate_reason = "GATED: missing verified Luau C-API RVAs.";
     }
 }
 
@@ -336,10 +1177,22 @@ void ExecutorEngine::on_luau_thread_tick(void* lua_state) {
     const std::uintptr_t ptr_val = reinterpret_cast<std::uintptr_t>(lua_state);
     std::uintptr_t prev = captured_state_.exchange(ptr_val, std::memory_order_acq_rel);
     if (prev == 0) {
-        broker_.log("INFO", "Captured live Luau thread state.");
+        broker_.log("INFO", "Captured live Roblox Luau VM state.");
     }
 
-    if (!autoexec_ran_.exchange(true, std::memory_order_acq_rel)) {
+#ifdef __ANDROID__
+    if (g_lua.valid) {
+        if (g_registered_vm_state != lua_state) {
+            elevate_lua_state(lua_state, kExecutorIdentity, kExecutorCapabilities);
+            register_unc_environment(lua_state);
+            g_registered_vm_state = lua_state;
+            broker_.log("INFO", "Registered UNC environment on active Luau VM.");
+        }
+    }
+#endif
+
+    const bool run_autoexec = !autoexec_ran_.exchange(true, std::memory_order_acq_rel);
+    if (run_autoexec && (!g_ui_autoexec_disabled())) {
         for (const auto& path : broker_.fs().list_autoexec_scripts()) {
             std::ifstream ifs(path, std::ios::binary);
             if (!ifs) continue;
@@ -355,11 +1208,26 @@ void ExecutorEngine::on_luau_thread_tick(void* lua_state) {
 
     if (!config::all_live_exec_hooks_verified()) {
         for (const auto& scr : pending) {
-            broker_.log("WARN",
-                        "Script '" + scr.name + "' gated: missing verified lua_pcall/lua_pushcclosurek/ExtraSpace identity offsets for 2.749.1427.");
+            broker_.log("WARN", "Script '" + scr.name + "' gated.");
         }
         return;
     }
+
+#ifdef __ANDROID__
+    for (const auto& scr : pending) {
+        execute_luau_source(lua_state, scr.name, scr.source);
+    }
+#else
+    (void)pending;
+#endif
+}
+
+bool ExecutorEngine::g_ui_autoexec_disabled() const noexcept {
+#ifdef __ANDROID__
+    return g_ui && !g_ui->auto_exec_enabled();
+#else
+    return false;
+#endif
 }
 
 bool ExecutorEngine::start() {
@@ -387,6 +1255,8 @@ bool ExecutorEngine::start() {
 
     status_.libroblox_found = true;
     status_.libroblox_base = mod.base;
+    g_libroblox_base = mod.base;
+    g_lua.resolve(mod.base);
     EPHS_LOGI("Validated libroblox.so base=0x%llx", static_cast<unsigned long long>(mod.base));
 
     static hook::HookManager s_hooks;
@@ -416,15 +1286,21 @@ bool ExecutorEngine::start() {
         }
     }
 
-    // Keep .text task.spawn inline hook disabled until full Luau execution offsets are verified.
-    if (config::all_live_exec_hooks_verified() &&
-        config::kFnTaskSpawnWrapper.is_ready() &&
-        stealth::is_rva_in_text(*config::kFnTaskSpawnWrapper.rva, mod.text_start, mod.text_end)) {
-        g_task_spawn_addr = mod.base + *config::kFnTaskSpawnWrapper.rva;
-        if (s_hooks.install_inline(g_task_spawn_addr, reinterpret_cast<std::uintptr_t>(&hooked_task_spawn),
-                                   "task.spawn")) {
-            status_.task_spawn_hook_installed = true;
-            broker_.log("INFO", "Installed verified task.spawn Luau-state capture hook.");
+    // Hook WaitingHybridScriptsJob::step via .data.rel.ro vtable pointer swap (0 .text bytes modified)
+    if (g_lua.valid && mod.size > config::kVtableWaitingHybridStepSlotRva + sizeof(std::uintptr_t)) {
+        auto* vt_slot = reinterpret_cast<std::uintptr_t*>(mod.base + config::kVtableWaitingHybridStepSlotRva);
+        const std::uintptr_t expected = mod.base + config::kFnWaitingHybridStepRva;
+        if (*vt_slot == expected) {
+            std::uintptr_t orig = 0;
+            if (s_hooks.install_vtable_slot(vt_slot,
+                                            reinterpret_cast<std::uintptr_t>(&hooked_waiting_hybrid_step),
+                                            &orig, "WaitingHybridScriptsJob::step")) {
+                g_orig_waiting_step = reinterpret_cast<FnWaitingHybridStep>(orig);
+                status_.task_spawn_hook_installed = true;
+                broker_.log("INFO", "Installed vtable WaitingHybridScriptsJob::step hook (zero .text patch).");
+            }
+        } else {
+            broker_.log("WARN", "WaitingHybridScriptsJob vtable slot mismatch; VM tick hook skipped safely.");
         }
     }
     return status_.egl_hook_installed || status_.input_hook_installed || status_.task_spawn_hook_installed;

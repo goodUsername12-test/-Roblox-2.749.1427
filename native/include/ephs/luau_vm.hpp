@@ -35,6 +35,7 @@ public:
     VmHookStatus status() const;
 
 private:
+    bool g_ui_autoexec_disabled() const noexcept;
     unc::RuntimeBroker& broker_;
     std::atomic<bool> running_{false};
     std::atomic<std::uintptr_t> captured_state_{0};
