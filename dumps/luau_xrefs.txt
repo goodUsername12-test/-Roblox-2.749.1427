@@ -1,0 +1,4 @@
+String offsets: {'0x914d': 'print', '0x38f173': 'loadstring', '0x35243e': 'task.spawn'}
+XREF RVA 0x23aae70 -> 0x35243e (task.spawn)
+XREF RVA 0x40e4fb0 -> 0x38f173 (loadstring)
+XREF RVA 0x40e59f4 -> 0x38f173 (loadstring)
