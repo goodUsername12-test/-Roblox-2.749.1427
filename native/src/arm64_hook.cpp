@@ -3,6 +3,8 @@
 #include <cstring>
 
 #ifdef __ANDROID__
+#include <cstdio>
+#include <cstdlib>
 #include <sys/mman.h>
 #include <unistd.h>
 #endif
@@ -11,8 +13,6 @@ namespace ephs::hook {
 
 AArch64BranchStub encode_aarch64_abs_jump(std::uintptr_t target) noexcept {
     AArch64BranchStub out{};
-    // LDR X16, #8 -> 0x58000050
-    // BR  X16     -> 0xD61F0200
     const std::uint32_t ldr_x16 = 0x58000050u;
     const std::uint32_t br_x16  = 0xD61F0200u;
     const std::uint64_t addr64  = static_cast<std::uint64_t>(target);
@@ -38,7 +38,31 @@ bool decode_aarch64_abs_jump(const std::uint8_t* bytes, size_t len, std::uintptr
 }
 
 namespace {
-bool write_protected_memory(std::uintptr_t addr, const void* src, size_t len, bool make_exec) {
+#ifdef __ANDROID__
+int query_page_prot(std::uintptr_t addr) noexcept {
+    FILE* f = std::fopen("/proc/self/maps", "r");
+    if (!f) return PROT_READ;
+    char line[512];
+    int prot = PROT_READ;
+    while (std::fgets(line, sizeof(line), f)) {
+        unsigned long long start = 0, end = 0;
+        char perms[8]{};
+        if (std::sscanf(line, "%llx-%llx %7s", &start, &end, perms) == 3) {
+            if (addr >= start && addr < end) {
+                prot = 0;
+                if (perms[0] == 'r') prot |= PROT_READ;
+                if (perms[1] == 'w') prot |= PROT_WRITE;
+                if (perms[2] == 'x') prot |= PROT_EXEC;
+                break;
+            }
+        }
+    }
+    std::fclose(f);
+    return prot;
+}
+#endif
+
+bool write_protected_memory(std::uintptr_t addr, const void* src, size_t len, bool make_exec, int restore_prot = -1) {
 #ifdef __ANDROID__
     if (addr == 0 || !src || len == 0) return false;
     long page_size = sysconf(_SC_PAGESIZE);
@@ -46,14 +70,18 @@ bool write_protected_memory(std::uintptr_t addr, const void* src, size_t len, bo
     const std::uintptr_t ps = static_cast<std::uintptr_t>(page_size);
     const std::uintptr_t page_start = addr & ~(ps - 1);
     const std::uintptr_t page_end = (addr + len + ps - 1) & ~(ps - 1);
-    const int rw_prot = make_exec ? (PROT_READ | PROT_WRITE | PROT_EXEC) : (PROT_READ | PROT_WRITE);
-    if (mprotect(reinterpret_cast<void*>(page_start), page_end - page_start, rw_prot) != 0) {
+    const int orig_prot = (restore_prot >= 0) ? restore_prot : query_page_prot(addr);
+
+    // Never request simultaneous PROT_WRITE | PROT_EXEC (RWX) to avoid SELinux/anti-tamper flags.
+    if (mprotect(reinterpret_cast<void*>(page_start), page_end - page_start, PROT_READ | PROT_WRITE) != 0) {
         return false;
     }
     std::memcpy(reinterpret_cast<void*>(addr), src, len);
     if (make_exec) {
         __builtin___clear_cache(reinterpret_cast<char*>(addr), reinterpret_cast<char*>(addr + len));
         mprotect(reinterpret_cast<void*>(page_start), page_end - page_start, PROT_READ | PROT_EXEC);
+    } else if (orig_prot != (PROT_READ | PROT_WRITE)) {
+        mprotect(reinterpret_cast<void*>(page_start), page_end - page_start, orig_prot);
     }
     return true;
 #else
@@ -61,6 +89,7 @@ bool write_protected_memory(std::uintptr_t addr, const void* src, size_t len, bo
     (void)src;
     (void)len;
     (void)make_exec;
+    (void)restore_prot;
     return false;
 #endif
 }
@@ -119,18 +148,23 @@ bool HookManager::rearm_one(std::uintptr_t target) {
 bool HookManager::install_got_slot(std::uintptr_t* slot_addr, std::uintptr_t detour, std::uintptr_t* out_orig, const std::string& label) {
     if (!slot_addr || detour == 0) return false;
 #ifdef __ANDROID__
+    const int orig_prot = query_page_prot(reinterpret_cast<std::uintptr_t>(slot_addr));
     std::uintptr_t orig = *slot_addr;
-    if (!write_protected_memory(reinterpret_cast<std::uintptr_t>(slot_addr), &detour, sizeof(detour), false)) {
+    if (!write_protected_memory(reinterpret_cast<std::uintptr_t>(slot_addr), &detour, sizeof(detour), false, orig_prot)) {
         return false;
     }
     if (out_orig) *out_orig = orig;
-    got_records_.push_back({slot_addr, orig, detour, true, label});
+    slot_records_.push_back({slot_addr, orig, detour, orig_prot, true, label});
     return true;
 #else
     (void)out_orig;
     (void)label;
     return false;
 #endif
+}
+
+bool HookManager::install_vtable_slot(std::uintptr_t* slot_addr, std::uintptr_t detour, std::uintptr_t* out_orig, const std::string& label) {
+    return install_got_slot(slot_addr, detour, out_orig, label);
 }
 
 void HookManager::restore_all() {
@@ -140,10 +174,10 @@ void HookManager::restore_all() {
             rec.active = false;
         }
     }
-    for (auto& gr : got_records_) {
-        if (gr.active && gr.slot) {
-            write_protected_memory(reinterpret_cast<std::uintptr_t>(gr.slot), &gr.original, sizeof(gr.original), false);
-            gr.active = false;
+    for (auto& sr : slot_records_) {
+        if (sr.active && sr.slot) {
+            write_protected_memory(reinterpret_cast<std::uintptr_t>(sr.slot), &sr.original, sizeof(sr.original), false, sr.orig_prot);
+            sr.active = false;
         }
     }
 }
@@ -151,7 +185,7 @@ void HookManager::restore_all() {
 size_t HookManager::active_count() const noexcept {
     size_t n = 0;
     for (const auto& r : records_) if (r.active) ++n;
-    for (const auto& g : got_records_) if (g.active) ++n;
+    for (const auto& s : slot_records_) if (s.active) ++n;
     return n;
 }
 

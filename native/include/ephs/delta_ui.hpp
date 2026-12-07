@@ -32,8 +32,6 @@ struct ScriptTabBuffer {
     std::string text;
 };
 
-// Pure-state Delta-style floating executor UI + touch hit-tester.
-// Host-testable without OpenGL ES or Android Surface!
 class DeltaOverlayController {
 public:
     explicit DeltaOverlayController(unc::RuntimeBroker& broker);
@@ -59,25 +57,25 @@ public:
     std::string editor_text() const;
     void add_script_tab(std::string title, std::string content);
     int active_script_tab() const noexcept { return active_script_idx_; }
+    int script_tab_count() const noexcept;
     void select_script_tab(int idx) noexcept;
 
-    // Touch event handler (returns true if UI consumed the touch so Roblox doesn't receive it).
+    // Touch event handler (normalizes Android MotionEvent actions; returns true if UI consumed touch).
     bool on_touch(int action, float x, float y);
 
-    // Executes current script tab via broker (and logs cleanly if VM hooks are gated).
     void trigger_execute();
     void trigger_clear();
     void trigger_save_active();
+    void trigger_paste();
     void trigger_load_file(const std::string& rel_path);
     void trigger_request_storage_permission();
 
-    // Layout rects (computed deterministically from viewport size).
     Rect floating_pill_rect() const noexcept;
     Rect window_rect() const noexcept;
     Rect tab_rect(int idx) const noexcept;
-    Rect action_button_rect(int idx) const noexcept; // 0=Execute, 1=Clear, 2=Save, 3=Close
+    Rect script_tab_rect(int idx) const noexcept;
+    Rect action_button_rect(int idx) const noexcept; // 0=Execute, 1=Clear, 2=Save, 3=Close, 4=Paste
 
-    // Builds 2D vertex geometry + text labels for the GLES overlay pass.
     void build_draw_list(std::vector<drawing::Vertex2D>& out_verts,
                          std::vector<drawing::DrawTextCmd>& out_texts,
                          bool live_hooks_verified) const;
@@ -85,6 +83,11 @@ public:
     void set_permission_callback(void (*cb)(void*), void* user) noexcept {
         perm_cb_ = cb;
         perm_user_ = user;
+    }
+
+    void set_clipboard_callback(std::string (*cb)(void*), void* user) noexcept {
+        clip_cb_ = cb;
+        clip_user_ = user;
     }
 
 private:
@@ -107,9 +110,10 @@ private:
 
     void (*perm_cb_)(void*) = nullptr;
     void* perm_user_ = nullptr;
+    std::string (*clip_cb_)(void*) = nullptr;
+    void* clip_user_ = nullptr;
 };
 
-// Minimal crisp 5x7 ASCII bitmap font rasterizer for self-contained GLES2/3 text without external deps.
 void append_bitmap_text_tris(std::vector<drawing::Vertex2D>& verts,
                              float x, float y, float scale,
                              drawing::Color4 color, std::string_view text);

@@ -19,6 +19,10 @@ DrawingObject sanitize_drawing_object(DrawingObject obj) noexcept {
     obj.color.g = std::clamp(obj.color.g, 0.0f, 1.0f);
     obj.color.b = std::clamp(obj.color.b, 0.0f, 1.0f);
     obj.color.a = std::clamp(obj.color.a, 0.0f, 1.0f);
+    obj.outline_color.r = std::clamp(obj.outline_color.r, 0.0f, 1.0f);
+    obj.outline_color.g = std::clamp(obj.outline_color.g, 0.0f, 1.0f);
+    obj.outline_color.b = std::clamp(obj.outline_color.b, 0.0f, 1.0f);
+    obj.outline_color.a = std::clamp(obj.outline_color.a, 0.0f, 1.0f);
     return obj;
 }
 
@@ -119,7 +123,7 @@ void append_line_tris(std::vector<Vertex2D>& verts, float x1, float y1, float x2
     const float dx = x2 - x1;
     const float dy = y2 - y1;
     const float len = std::sqrt(dx * dx + dy * dy);
-    if (len < 0.001f) return;
+    if (len < 0.001f || c.a <= 0.0f) return;
     const float half_t = std::max(0.5f, thickness) * 0.5f;
     const float nx = (-dy / len) * half_t;
     const float ny = (dx / len) * half_t;
@@ -133,6 +137,7 @@ void append_line_tris(std::vector<Vertex2D>& verts, float x1, float y1, float x2
 }
 
 void append_circle_tris(std::vector<Vertex2D>& verts, float cx, float cy, float radius, int sides, bool filled, float thickness, Color4 c) {
+    if (c.a <= 0.0f) return;
     const int segs = std::clamp(sides, 6, 128);
     constexpr float kTwoPi = 6.2831853071795864769f;
     for (int i = 0; i < segs; ++i) {
@@ -149,6 +154,38 @@ void append_circle_tris(std::vector<Vertex2D>& verts, float cx, float cy, float 
         } else {
             append_line_tris(verts, x0, y0, x1, y1, thickness, c);
         }
+    }
+}
+
+void append_triangle_tris(std::vector<Vertex2D>& verts, Vec2 a, Vec2 b, Vec2 c_pt, bool filled, float thickness, Color4 c) {
+    if (c.a <= 0.0f) return;
+    if (!validate_finite_vec2(a) || !validate_finite_vec2(b) || !validate_finite_vec2(c_pt)) return;
+    if (filled) {
+        verts.push_back({a.x, a.y, c.r, c.g, c.b, c.a});
+        verts.push_back({b.x, b.y, c.r, c.g, c.b, c.a});
+        verts.push_back({c_pt.x, c_pt.y, c.r, c.g, c.b, c.a});
+    } else {
+        append_line_tris(verts, a.x, a.y, b.x, b.y, thickness, c);
+        append_line_tris(verts, b.x, b.y, c_pt.x, c_pt.y, thickness, c);
+        append_line_tris(verts, c_pt.x, c_pt.y, a.x, a.y, thickness, c);
+    }
+}
+
+void append_quad_tris(std::vector<Vertex2D>& verts, Vec2 a, Vec2 b, Vec2 c_pt, Vec2 d, bool filled, float thickness, Color4 c) {
+    if (c.a <= 0.0f) return;
+    if (!validate_finite_vec2(a) || !validate_finite_vec2(b) || !validate_finite_vec2(c_pt) || !validate_finite_vec2(d)) return;
+    if (filled) {
+        verts.push_back({a.x, a.y, c.r, c.g, c.b, c.a});
+        verts.push_back({b.x, b.y, c.r, c.g, c.b, c.a});
+        verts.push_back({c_pt.x, c_pt.y, c.r, c.g, c.b, c.a});
+        verts.push_back({a.x, a.y, c.r, c.g, c.b, c.a});
+        verts.push_back({c_pt.x, c_pt.y, c.r, c.g, c.b, c.a});
+        verts.push_back({d.x, d.y, c.r, c.g, c.b, c.a});
+    } else {
+        append_line_tris(verts, a.x, a.y, b.x, b.y, thickness, c);
+        append_line_tris(verts, b.x, b.y, c_pt.x, c_pt.y, thickness, c);
+        append_line_tris(verts, c_pt.x, c_pt.y, d.x, d.y, thickness, c);
+        append_line_tris(verts, d.x, d.y, a.x, a.y, thickness, c);
     }
 }
 

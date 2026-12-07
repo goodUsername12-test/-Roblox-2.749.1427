@@ -55,25 +55,6 @@ struct DrawingObject {
     std::string text;
 };
 
-struct DrawRectCmd {
-    float x = 0.0f;
-    float y = 0.0f;
-    float w = 0.0f;
-    float h = 0.0f;
-    Color4 color;
-    float thickness = 1.0f;
-    bool filled = true;
-};
-
-struct DrawLineCmd {
-    float x1 = 0.0f;
-    float y1 = 0.0f;
-    float x2 = 0.0f;
-    float y2 = 0.0f;
-    Color4 color;
-    float thickness = 1.5f;
-};
-
 struct DrawTextCmd {
     float x = 0.0f;
     float y = 0.0f;
@@ -82,7 +63,6 @@ struct DrawTextCmd {
     std::string text;
 };
 
-// Thread-safe UNC Drawing registry: Luau writes objects, GL render thread snapshots sorted draw list.
 class DrawingRegistry {
 public:
     std::uint64_t create(PrimitiveType type);
@@ -92,8 +72,6 @@ public:
     bool remove(std::uint64_t id);
     void clear_all();
     size_t count() const;
-
-    // Produces sorted visible snapshot for the render pass.
     std::vector<DrawingObject> snapshot_sorted() const;
 
 private:
@@ -102,11 +80,9 @@ private:
     std::vector<DrawingObject> objects_;
 };
 
-// Pure geometry & 2D projection validator for ESP boxes & Drawing primitives.
 bool validate_finite_vec2(Vec2 v) noexcept;
 DrawingObject sanitize_drawing_object(DrawingObject obj) noexcept;
 
-// Pure vertex batch builder (portable GLES2/3 float array: x, y, r, g, b, a per vertex).
 struct Vertex2D {
     float x, y;
     float r, g, b, a;
@@ -116,5 +92,7 @@ void append_filled_rect_tris(std::vector<Vertex2D>& verts, float x, float y, flo
 void append_stroked_rect_tris(std::vector<Vertex2D>& verts, float x, float y, float w, float h, float thickness, Color4 c);
 void append_line_tris(std::vector<Vertex2D>& verts, float x1, float y1, float x2, float y2, float thickness, Color4 c);
 void append_circle_tris(std::vector<Vertex2D>& verts, float cx, float cy, float radius, int sides, bool filled, float thickness, Color4 c);
+void append_triangle_tris(std::vector<Vertex2D>& verts, Vec2 a, Vec2 b, Vec2 c_pt, bool filled, float thickness, Color4 c);
+void append_quad_tris(std::vector<Vertex2D>& verts, Vec2 a, Vec2 b, Vec2 c_pt, Vec2 d, bool filled, float thickness, Color4 c);
 
 }  // namespace ephs::drawing

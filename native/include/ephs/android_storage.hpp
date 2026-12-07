@@ -1,6 +1,7 @@
 #pragma once
 
 #include <string>
+#include <string_view>
 
 #ifdef __ANDROID__
 #include <jni.h>
@@ -15,16 +16,18 @@ struct StorageInitResult {
 };
 
 #ifdef __ANDROID__
-// Captures JavaVM* from JNI_OnLoad or JNIEnv* and checks/requests Android storage access:
-// - Android 11+ (API 30+): checks Environment.isExternalStorageManager(); if missing, can launch
-//   ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION popup as requested.
-// - Always resolves a writable fallback (getExternalFilesDir / filesDir) so EPHS never fails to store scripts.
 void set_java_vm(JavaVM* vm) noexcept;
+JavaVM* get_java_vm() noexcept;
+jclass find_app_class(JNIEnv* env, const char* dot_class_name);
 StorageInitResult initialize_storage_paths(bool prompt_if_missing);
 bool request_all_files_access_popup();
+std::string get_clipboard_text();
+bool set_clipboard_text(std::string_view text);
 #else
 StorageInitResult initialize_storage_paths(bool prompt_if_missing);
 bool request_all_files_access_popup();
+std::string get_clipboard_text();
+bool set_clipboard_text(std::string_view text);
 #endif
 
 }  // namespace ephs::android

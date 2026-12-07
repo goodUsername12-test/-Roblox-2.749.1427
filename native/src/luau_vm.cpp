@@ -4,6 +4,7 @@
 #include "ephs/delta_ui.hpp"
 #include "ephs/stealth_guard.hpp"
 
+#include <algorithm>
 #include <chrono>
 #include <cstring>
 #include <fstream>
@@ -14,6 +15,7 @@
 #include <EGL/egl.h>
 #include <GLES2/gl2.h>
 #include <dlfcn.h>
+#include <jni.h>
 #ifdef EPHS_DEBUG_LOG
 #include <android/log.h>
 #define EPHS_LOGI(...) __android_log_print(ANDROID_LOG_INFO, "EPHS", __VA_ARGS__)
@@ -41,6 +43,11 @@ unc::RuntimeBroker* g_broker = nullptr;
 
 using FnEglSwapBuffers = EGLBoolean (*)(EGLDisplay, EGLSurface);
 FnEglSwapBuffers g_orig_egl_swap = nullptr;
+
+using FnNativePassInputBatch = void (*)(JNIEnv*, jobject, jintArray, jfloatArray, jint, jint);
+std::uintptr_t g_orig_input_addr = 0;
+std::atomic<bool> g_input_hook_done{false};
+std::atomic<int> g_input_hook_attempts{0};
 
 using FnTaskSpawn = std::int64_t (*)(void*);
 std::uintptr_t g_task_spawn_addr = 0;
@@ -117,7 +124,6 @@ struct GlOverlayProgram {
         ensure_ready();
         if (failed || program == 0 || vbo == 0 || loc_pos < 0 || loc_col < 0) return;
 
-        // Save Roblox GLES state cleanly before drawing overlay pass
         GLint prev_prog = 0;
         GLint prev_vbo = 0;
         GLint prev_vp[4]{};
@@ -156,7 +162,6 @@ struct GlOverlayProgram {
         glDisableVertexAttribArray(static_cast<GLuint>(loc_pos));
         glDisableVertexAttribArray(static_cast<GLuint>(loc_col));
 
-        // Restore Roblox GLES state
         glBindBuffer(GL_ARRAY_BUFFER, static_cast<GLuint>(prev_vbo));
         glUseProgram(static_cast<GLuint>(prev_prog));
         glViewport(prev_vp[0], prev_vp[1], prev_vp[2], prev_vp[3]);
@@ -170,7 +175,76 @@ struct GlOverlayProgram {
 
 GlOverlayProgram g_gl_overlay;
 
+void JNICALL hooked_native_pass_input_batch(JNIEnv* env, jobject thiz,
+                                            jintArray ptr_ids, jfloatArray coords,
+                                            jint count, jint event_type) {
+    if (g_ui && env && coords && count >= 1) {
+        jfloat xy[2]{0.0f, 0.0f};
+        env->GetFloatArrayRegion(coords, 0, 2, xy);
+        if (!env->ExceptionCheck()) {
+            if (g_ui->on_touch(static_cast<int>(event_type), xy[0], xy[1])) {
+                return;
+            }
+        } else {
+            env->ExceptionClear();
+        }
+    }
+    if (g_orig_input_addr != 0) {
+        reinterpret_cast<FnNativePassInputBatch>(g_orig_input_addr)(
+            env, thiz, ptr_ids, coords, count, event_type);
+    }
+}
+
+bool try_install_jni_input_hook() {
+    if (g_input_hook_done.load(std::memory_order_acquire)) return true;
+    if (g_orig_input_addr == 0) return false;
+    JavaVM* jvm = android::get_java_vm();
+    if (!jvm) return false;
+
+    JNIEnv* env = nullptr;
+    bool attached = false;
+    if (jvm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6) != JNI_OK) {
+        if (jvm->AttachCurrentThread(&env, nullptr) != JNI_OK || !env) return false;
+        attached = true;
+    }
+
+    bool installed = false;
+    jclass cls = android::find_app_class(env, "com.roblox.engine.jni.NativeInputInterface");
+    if (cls) {
+        static constexpr const char* kMethodName = "nativePassInputBatch";
+        static constexpr const char* kSig = "([I[FII)V";
+        jmethodID mid = env->GetMethodID(cls, kMethodName, kSig);
+        if (!mid) {
+            env->ExceptionClear();
+            mid = env->GetStaticMethodID(cls, kMethodName, kSig);
+            if (!mid) env->ExceptionClear();
+        }
+        if (mid) {
+            JNINativeMethod nm{kMethodName, kSig, reinterpret_cast<void*>(&hooked_native_pass_input_batch)};
+            if (env->RegisterNatives(cls, &nm, 1) == JNI_OK) {
+                installed = true;
+                g_input_hook_done.store(true, std::memory_order_release);
+            } else {
+                env->ExceptionClear();
+            }
+        }
+        env->DeleteLocalRef(cls);
+    }
+
+    if (attached) jvm->DetachCurrentThread();
+    return installed;
+}
+
 EGLBoolean hooked_egl_swap_buffers(EGLDisplay dpy, EGLSurface surf) {
+    if (!g_input_hook_done.load(std::memory_order_acquire)) {
+        int tries = g_input_hook_attempts.fetch_add(1, std::memory_order_relaxed);
+        if (tries < 20 && (tries == 0 || (tries % 5 == 0))) {
+            if (try_install_jni_input_hook() && g_broker) {
+                g_broker->log("INFO", "Installed JNI NativeInputInterface touch hook.");
+            }
+        }
+    }
+
     if (g_ui && g_broker) {
         EGLint w = 0, h = 0;
         eglQuerySurface(dpy, surf, EGL_WIDTH, &w);
@@ -191,8 +265,20 @@ EGLBoolean hooked_egl_swap_buffers(EGLDisplay dpy, EGLSurface surf) {
                         append_line_tris(verts, o.from.x, o.from.y, o.to.x, o.to.y, o.thickness, o.color);
                     } else if (o.type == PrimitiveType::Circle) {
                         append_circle_tris(verts, o.position.x, o.position.y, o.radius, o.num_sides, o.filled, o.thickness, o.color);
+                    } else if (o.type == PrimitiveType::Triangle) {
+                        append_triangle_tris(verts, o.point_a, o.point_b, o.point_c, o.filled, o.thickness, o.color);
+                    } else if (o.type == PrimitiveType::Quad) {
+                        append_quad_tris(verts, o.point_a, o.point_b, o.point_c, o.point_d, o.filled, o.thickness, o.color);
                     } else if (o.type == PrimitiveType::Text && !o.text.empty()) {
-                        ui::append_bitmap_text_tris(verts, o.position.x, o.position.y, std::max(1.0f, o.text_size / 8.0f), o.color, o.text);
+                        const float sc = std::max(1.0f, o.text_size / 8.0f);
+                        float tx = o.position.x;
+                        if (o.center_text) {
+                            tx -= (static_cast<float>(o.text.size()) * 6.0f * sc) * 0.5f;
+                        }
+                        if (o.outline) {
+                            ui::append_bitmap_text_tris(verts, tx + 1.0f, o.position.y + 1.0f, sc, o.outline_color, o.text);
+                        }
+                        ui::append_bitmap_text_tris(verts, tx, o.position.y, sc, o.color, o.text);
                     }
                 }
             }
@@ -213,7 +299,6 @@ std::int64_t hooked_task_spawn(void* lua_state) {
     if (g_hooks && g_task_spawn_addr != 0) {
         g_hooks->restore_one(g_task_spawn_addr);
         ret = reinterpret_cast<FnTaskSpawn>(g_task_spawn_addr)(lua_state);
-        // Keep persistent only while scripts still need Luau-thread ticks
         g_hooks->rearm_one(g_task_spawn_addr);
     }
     return ret;
@@ -227,6 +312,10 @@ void perm_prompt_cb(void*) {
                              : "Settings popup unavailable; continuing with scoped app storage.");
     }
 }
+
+std::string clip_paste_cb(void*) {
+    return android::get_clipboard_text();
+}
 #endif
 
 }  // namespace
@@ -235,9 +324,8 @@ ExecutorEngine::ExecutorEngine(unc::RuntimeBroker& broker) : broker_(broker) {
     status_.live_exec_ready = config::all_live_exec_hooks_verified();
     if (!status_.live_exec_ready) {
         status_.gate_reason =
-            "GATED: task.spawn/loadstring/LuauCompile/LuauLoad/ExtraSpace RVAs verified for 2.749.1427, "
-            "but lua_pcall, lua_pushcclosurek, lua_setfield, and ExtraSpace::identity/capabilities "
-            "offsets are unset until inspected on full libroblox.so.";
+            "GATED: task.spawn (0x023aabf8) / loadstring (0x040e4e64) / LuauCompile / LuauLoad RVAs verified for 2.749.1427, "
+            "waiting for lua_pcall, lua_pushcclosurek, lua_setfield, and ExtraSpace::identity/capabilities from full libroblox.so.";
     }
 }
 
@@ -270,9 +358,6 @@ void ExecutorEngine::on_luau_thread_tick(void* lua_state) {
         }
         return;
     }
-
-    // Once all config_2_749_1427.hpp slots are verified on full libroblox.so, compile via kFnLuauCompile,
-    // load via kFnLuauLoadWrapper, elevate ExtraSpace identity/capabilities, register UNC globals, and spawn.
 }
 
 bool ExecutorEngine::start() {
@@ -305,11 +390,12 @@ bool ExecutorEngine::start() {
     static hook::HookManager s_hooks;
     static ui::DeltaOverlayController s_ui(broker_);
     s_ui.set_permission_callback(&perm_prompt_cb, nullptr);
+    s_ui.set_clipboard_callback(&clip_paste_cb, nullptr);
     g_hooks = &s_hooks;
     g_ui = &s_ui;
     g_broker = &broker_;
 
-    if (auto* swap_slot = stealth::find_got_slot_in_module(mod.base, "eglSwapBuffers")) {
+    if (auto* swap_slot = stealth::find_got_slot_in_module(mod.base, mod.size, "eglSwapBuffers")) {
         std::uintptr_t orig = 0;
         if (s_hooks.install_got_slot(swap_slot, reinterpret_cast<std::uintptr_t>(&hooked_egl_swap_buffers),
                                      &orig, "eglSwapBuffers")) {
@@ -319,16 +405,27 @@ bool ExecutorEngine::start() {
         }
     }
 
-    if (config::kFnTaskSpawnWrapper.is_ready() &&
+    if (config::kFnNativePassInputBatch.is_ready() &&
+        stealth::is_rva_in_text(*config::kFnNativePassInputBatch.rva, mod.text_start, mod.text_end)) {
+        g_orig_input_addr = mod.base + *config::kFnNativePassInputBatch.rva;
+        if (try_install_jni_input_hook()) {
+            status_.input_hook_installed = true;
+            broker_.log("INFO", "Installed JNI NativeInputInterface touch hook.");
+        }
+    }
+
+    // Keep .text task.spawn inline hook disabled until full Luau execution offsets are verified.
+    if (config::all_live_exec_hooks_verified() &&
+        config::kFnTaskSpawnWrapper.is_ready() &&
         stealth::is_rva_in_text(*config::kFnTaskSpawnWrapper.rva, mod.text_start, mod.text_end)) {
         g_task_spawn_addr = mod.base + *config::kFnTaskSpawnWrapper.rva;
         if (s_hooks.install_inline(g_task_spawn_addr, reinterpret_cast<std::uintptr_t>(&hooked_task_spawn),
                                    "task.spawn")) {
             status_.task_spawn_hook_installed = true;
-            broker_.log("INFO", "Installed verified task.spawn Luau-state capture hook (0x023aac00).");
+            broker_.log("INFO", "Installed verified task.spawn Luau-state capture hook.");
         }
     }
-    return status_.egl_hook_installed || status_.task_spawn_hook_installed;
+    return status_.egl_hook_installed || status_.input_hook_installed || status_.task_spawn_hook_installed;
 #else
     return true;
 #endif
@@ -348,6 +445,11 @@ VmHookStatus ExecutorEngine::status() const {
     std::uintptr_t st = captured_state_.load(std::memory_order_acquire);
     copy.lua_state_captured = (st != 0);
     copy.captured_lua_state = st;
+    copy.input_hook_installed = copy.input_hook_installed
+#ifdef __ANDROID__
+        || g_input_hook_done.load(std::memory_order_acquire)
+#endif
+        ;
     return copy;
 }
 

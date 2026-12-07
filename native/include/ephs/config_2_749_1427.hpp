@@ -26,12 +26,12 @@ struct ResolvedRva {
     }
 };
 
-// Build-verified RVAs from dumps/ of libroblox.so 2.749.1427
+// Build-verified RVAs from dumps/ and CI llvm-objdump (Run 47835701561) of libroblox.so 2.749.1427
 inline constexpr ResolvedRva kFnTaskSpawnWrapper{
-    std::nullopt, "GATED: 0x023aac00 is mid-prologue (stp x22,x21,[sp,#0x80]); inspect 0x023aab80..0x023aac00 on full libroblox.so for true entry", false
+    0x023aabf8, "CI Run 47835701561 llvm-objdump (sub sp,#0xa0; stp x29,x30,[sp,#0x70] entry of task.spawn)", true
 };
 inline constexpr ResolvedRva kFnLoadstring{
-    std::nullopt, "GATED: 0x040e4fb0 xref inside loadstring; verify true prologue entry above 0x040e4f00 on full libroblox.so", false
+    0x040e4e64, "CI Run 47835701561 llvm-objdump (sub sp,#0x1a0; stp x29,x30,[sp,#0x160] entry of loadstring)", true
 };
 inline constexpr ResolvedRva kFnLuaLCheckLString{
     0x0230c860, "dumps/disasm_pcall.txt (0x40e4fc4 call from loadstring)", true
@@ -52,7 +52,7 @@ inline constexpr ResolvedRva kFnLuaInsert{
     0x023a8fc0, "dumps/disasm_pcall.txt (0x40e5070 error path)", true
 };
 inline constexpr ResolvedRva kFnGetExtraSpace{
-    0x01f678e4, "dumps/disasm_pcall.txt (0x40e507c) & disasm_luau.txt (0x23aac38)", true
+    0x01f678e4, "CI Run 47835701561 llvm-objdump (ldr x0, [x0, #0x10]; ret)", true
 };
 inline constexpr ResolvedRva kFnScriptContextFromState{
     0x02305970, "dumps/disasm_pcall.txt (0x40e4eb4) & disasm_luau.txt (0x23aada8)", true
@@ -64,10 +64,10 @@ inline constexpr ResolvedRva kFnLuaToThread{
     0x023aaf1c, "dumps/disasm_luau.txt (checks TValue::tt == 9 at +0xc)", true
 };
 inline constexpr ResolvedRva kFnNativePassInputBatch{
-    0x02a0d228, "dumps/dynsym.txt (Java_com_roblox_engine_jni_NativeInputInterface_nativePassInputBatch)", true
+    0x02a0d228, "CI Run 47835701561 llvm-objdump (JNIEnv*, jobject, jintArray, jfloatArray, jint, jint)", true
 };
 
-// Unverified RVAs / struct offsets NOT present in the current partial dumps/
+// Unverified RVAs / struct offsets NOT yet fully extracted from full libroblox.so
 // Kept explicitly unset (std::nullopt) and gated so unsafe calls never execute blindly.
 inline constexpr ResolvedRva kFnTaskSchedulerStep{
     std::nullopt, "UNSET: xref 'TaskSchedulerJobInGameThreads' (0x30dce0) or 'TaskSchedulerRun' (0x38331c) in full libroblox.so", false
@@ -86,9 +86,9 @@ inline constexpr ResolvedRva kFnLuaGetField{
 };
 
 struct ExtraSpaceOffsets {
-    std::optional<std::uintptr_t> identity;     // UNSET: confirm exact byte/dword offset inside 0x1f678e4 / ExtraSpace
-    std::optional<std::uintptr_t> capabilities; // UNSET: confirm capabilities bitmask offset inside ExtraSpace
-    std::optional<std::uintptr_t> script_ptr = 0x38; // Observed ldr x1, [x0, #0x38] at 0x40e5080 (verify on live build)
+    std::optional<std::uintptr_t> identity;     // UNSET: confirm exact byte/dword offset inside ExtraSpace via printidentity xref
+    std::optional<std::uintptr_t> capabilities; // UNSET: confirm capabilities bitmask offset inside 0x021b63ac
+    std::optional<std::uintptr_t> script_ptr = 0x38; // Observed ldr x1, [x0, #0x38] at 0x40e5080
 };
 
 inline constexpr ExtraSpaceOffsets kExtraSpaceOffsets{};

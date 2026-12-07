@@ -38,30 +38,32 @@ public:
     HookManager& operator=(const HookManager&) = delete;
 
     // Installs an inline 16-byte AArch64 absolute branch hook (live Android only; returns false in host tests).
+    // Transitions RW -> RX cleanly without simultaneous RWX pages.
     bool install_inline(std::uintptr_t target, std::uintptr_t detour, const std::string& label);
 
-    // Temporarily restores original bytes, calls original, or permanently removes all active hooks.
     bool restore_one(std::uintptr_t target);
     bool rearm_one(std::uintptr_t target);
     void restore_all();
 
-    // Pure GOT/PLT slot patching helper (for eglSwapBuffers / JNI symbols).
+    // GOT/PLT or vtable pointer slot patching (modifies data pointer only, zero .text modification).
     bool install_got_slot(std::uintptr_t* slot_addr, std::uintptr_t detour, std::uintptr_t* out_orig, const std::string& label);
+    bool install_vtable_slot(std::uintptr_t* slot_addr, std::uintptr_t detour, std::uintptr_t* out_orig, const std::string& label);
 
     const std::vector<PatchRecord>& records() const noexcept { return records_; }
     size_t active_count() const noexcept;
 
 private:
-    struct GotRecord {
+    struct SlotRecord {
         std::uintptr_t* slot = nullptr;
         std::uintptr_t original = 0;
         std::uintptr_t detour = 0;
+        int orig_prot = 0;
         bool active = false;
         std::string label;
     };
 
     std::vector<PatchRecord> records_;
-    std::vector<GotRecord> got_records_;
+    std::vector<SlotRecord> slot_records_;
 };
 
 }  // namespace ephs::hook

@@ -27,6 +27,10 @@ void check(bool cond, const char* expr, int line) {
     }
 }
 #define CHECK(c) check((c), #c, __LINE__)
+
+std::string mock_clip_cb(void* user) {
+    return *static_cast<std::string*>(user);
+}
 }  // namespace
 
 int main() {
@@ -34,8 +38,8 @@ int main() {
 
     // 1. Config & Ground-Truth RVA invariants for Roblox 2.749.1427
     CHECK(config::kTargetVersion == "2.749.1427");
-    CHECK(!config::kFnTaskSpawnWrapper.is_ready()); // mid-prologue gated until full binary entry confirmed
-    CHECK(!config::kFnLoadstring.is_ready());
+    CHECK(config::kFnTaskSpawnWrapper.is_ready() && *config::kFnTaskSpawnWrapper.rva == 0x023aabf8u);
+    CHECK(config::kFnLoadstring.is_ready() && *config::kFnLoadstring.rva == 0x040e4e64u);
     CHECK(config::kFnLuauCompile.is_ready());
     CHECK(config::kFnLuauLoadWrapper.is_ready());
     CHECK(config::kFnScriptContextSpawn.is_ready());
@@ -61,7 +65,7 @@ int main() {
         CHECK(!hook::decode_aarch64_abs_jump(stub.bytes.data(), 8, decoded));
     }
 
-    // 3. ELF64 AArch64 header & .text bounds validation
+    // 3. ELF64 AArch64 header, .text bounds, and PT_DYNAMIC pointer resolution
     {
         std::uint8_t hdr[64]{};
         hdr[0] = 0x7F; hdr[1] = 'E'; hdr[2] = 'L'; hdr[3] = 'F';
@@ -73,8 +77,14 @@ int main() {
         hdr[18] = 62;  // EM_X86_64 must be rejected
         CHECK(!stealth::validate_elf64_aarch64_header(hdr, sizeof(hdr)));
 
-        CHECK(stealth::is_rva_in_text(0x023aac00u, config::kElfTextStartRva, config::kElfTextEndRva));
+        CHECK(stealth::is_rva_in_text(0x023aabf8u, config::kElfTextStartRva, config::kElfTextEndRva));
         CHECK(!stealth::is_rva_in_text(0x00001000u, config::kElfTextStartRva, config::kElfTextEndRva));
+
+        const std::uintptr_t base = 0x7000000000ULL;
+        const std::uintptr_t sz   = 0x07000000ULL;
+        CHECK(stealth::resolve_elf_dyn_ptr(base, sz, 0x0023b498ULL) == base + 0x0023b498ULL);
+        CHECK(stealth::resolve_elf_dyn_ptr(base, sz, base + 0x0023b498ULL) == base + 0x0023b498ULL);
+        CHECK(stealth::resolve_elf_dyn_ptr(base, sz, base + 0x09000000ULL) == 0);
     }
 
     // 4. UNC Sandboxed Filesystem (write, read, append, list, autoexec, traversal block)
@@ -97,14 +107,12 @@ int main() {
         auto files = broker.fs().list_files("esp_configs");
         CHECK(files.size() == 1 && files[0] == "esp_configs/main.json");
 
-        // Security: block path traversal & absolute paths
         std::filesystem::path bad_p;
         std::string err;
         CHECK(!broker.fs().resolve_safe("../../etc/passwd", bad_p, &err));
         CHECK(!broker.fs().resolve_safe("/data/local/tmp/x", bad_p, &err));
         CHECK(!broker.fs().delete_folder("", &err));
 
-        // Cleanup files
         CHECK(broker.fs().delete_file("esp_configs/main.json"));
         CHECK(!broker.fs().is_file("esp_configs/main.json"));
         CHECK(broker.fs().delete_folder("esp_configs"));
@@ -120,7 +128,6 @@ int main() {
         CHECK(dec.has_value() && *dec == "EPHS-2.749.1427");
         CHECK(!unc::base64_decode("bad!").has_value());
 
-        // Official NIST SHA-256 test vector for "abc"
         CHECK(unc::sha256_hex("abc") == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
 
         std::string cipher = unc::xor_stream_cipher("hello", "k1");
@@ -132,7 +139,7 @@ int main() {
         CHECK(unc::RuntimeBroker::full_unc_manifest().size() >= 70);
     }
 
-    // 6. Drawing Registry & Vertex Batch Builder
+    // 6. Drawing Registry & Vertex Batch Builder (Square, Circle, Triangle, Quad)
     {
         drawing::DrawingRegistry reg;
         auto id1 = reg.create(drawing::PrimitiveType::Square);
@@ -165,13 +172,19 @@ int main() {
         drawing::append_circle_tris(verts, 50, 50, 20, 12, true, 1, {0, 1, 0, 1});
         CHECK(verts.size() == 24 + 12 * 3);
 
+        size_t before_tri = verts.size();
+        drawing::append_triangle_tris(verts, {0, 0}, {10, 0}, {5, 10}, true, 1.0f, {1, 1, 1, 1});
+        CHECK(verts.size() == before_tri + 3);
+        drawing::append_quad_tris(verts, {0, 0}, {10, 0}, {10, 10}, {0, 10}, true, 1.0f, {1, 1, 1, 1});
+        CHECK(verts.size() == before_tri + 3 + 6);
+
         CHECK(reg.remove(id1));
         CHECK(reg.count() == 1);
         reg.clear_all();
         CHECK(reg.count() == 0);
     }
 
-    // 7. Delta-style UI Controller, Touch Hit-Testing & Gated VM Broker
+    // 7. Delta-style UI Controller, Script Tabs, Paste, Scripts Tab Load, Touch Normalization & Gated VM
     {
         std::error_code ec;
         auto tmp = std::filesystem::temp_directory_path() / "ephs_ui_test_root";
@@ -179,17 +192,31 @@ int main() {
 
         unc::RuntimeBroker broker(tmp);
         ui::DeltaOverlayController ui_ctrl(broker);
+        std::string clip_text = "print('from_clipboard')";
+        ui_ctrl.set_clipboard_callback(&mock_clip_cb, &clip_text);
         ui_ctrl.set_viewport(1920.0f, 1080.0f);
         CHECK(!ui_ctrl.is_expanded());
 
-        // Tap floating pill toggles expanded window
+        // Tap floating pill using ACTION_POINTER_DOWN (5) and ACTION_POINTER_UP (6)
         auto pill = ui_ctrl.floating_pill_rect();
-        CHECK(ui_ctrl.on_touch(0, pill.x + 10.0f, pill.y + 10.0f));
-        CHECK(ui_ctrl.on_touch(1, pill.x + 10.0f, pill.y + 10.0f));
+        CHECK(ui_ctrl.on_touch(5, pill.x + 10.0f, pill.y + 10.0f));
+        CHECK(ui_ctrl.on_touch(6, pill.x + 10.0f, pill.y + 10.0f));
         CHECK(ui_ctrl.is_expanded());
 
-        // Tap Execute button queues script & logs cleanly
-        ui_ctrl.set_editor_text("print('hi')");
+        // Script tab switch + '+' tab add
+        auto tab1 = ui_ctrl.script_tab_rect(1);
+        CHECK(ui_ctrl.on_touch(1, tab1.x + 5.0f, tab1.y + 5.0f));
+        CHECK(ui_ctrl.active_script_tab() == 1);
+        auto add_btn = ui_ctrl.script_tab_rect(2);
+        CHECK(ui_ctrl.on_touch(1, add_btn.x + 5.0f, add_btn.y + 5.0f));
+        CHECK(ui_ctrl.script_tab_count() == 3 && ui_ctrl.active_script_tab() == 2);
+
+        // Paste button populates active tab
+        auto paste_btn = ui_ctrl.action_button_rect(4);
+        CHECK(ui_ctrl.on_touch(1, paste_btn.x + 5.0f, paste_btn.y + 5.0f));
+        CHECK(ui_ctrl.editor_text() == "print('from_clipboard')");
+
+        // Execute button queues script & logs cleanly
         auto exec_btn = ui_ctrl.action_button_rect(0);
         CHECK(ui_ctrl.on_touch(0, exec_btn.x + 5.0f, exec_btn.y + 5.0f));
         CHECK(ui_ctrl.on_touch(1, exec_btn.x + 5.0f, exec_btn.y + 5.0f));
@@ -198,9 +225,9 @@ int main() {
         // Save active script into sandboxed workspace/
         auto save_btn = ui_ctrl.action_button_rect(2);
         CHECK(ui_ctrl.on_touch(1, save_btn.x + 5.0f, save_btn.y + 5.0f));
-        CHECK(broker.fs().is_file("Main.luau"));
+        CHECK(broker.fs().is_file("Tab3.luau"));
 
-        // Build draw list for both expanded and collapsed states
+        // Build draw list
         std::vector<drawing::Vertex2D> verts;
         std::vector<drawing::DrawTextCmd> texts;
         ui_ctrl.build_draw_list(verts, texts, false);

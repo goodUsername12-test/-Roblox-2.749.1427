@@ -3,17 +3,12 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <cmath>
 #include <sstream>
 
 namespace ephs::ui {
 
 namespace {
-
-// Compact 5x7 bitmap glyphs for printable ASCII (32..126), 5 bytes per char (each byte = column, 7 bits high).
-struct Glyph5x7 {
-    char ch;
-    std::array<std::uint8_t, 5> cols;
-};
 
 constexpr std::array<std::uint8_t, 5> lookup_glyph(char c) noexcept {
     switch (c) {
@@ -119,6 +114,16 @@ constexpr std::array<std::uint8_t, 5> lookup_glyph(char c) noexcept {
 constexpr int kActionDown = 0;
 constexpr int kActionUp = 1;
 constexpr int kActionMove = 2;
+constexpr int kActionCancel = 3;
+constexpr int kActionPointerDown = 5;
+constexpr int kActionPointerUp = 6;
+
+int normalize_motion_action(int raw_action) noexcept {
+    int masked = raw_action & 0xFF;
+    if (masked == kActionPointerDown) return kActionDown;
+    if (masked == kActionPointerUp) return kActionUp;
+    return masked;
+}
 
 }  // namespace
 
@@ -191,9 +196,14 @@ std::string DeltaOverlayController::editor_text() const {
 
 void DeltaOverlayController::add_script_tab(std::string title, std::string content) {
     std::lock_guard<std::mutex> lk(mu_);
-    if (script_tabs_.size() >= 8) return;
+    if (script_tabs_.size() >= 6) return;
     script_tabs_.push_back({std::move(title), std::move(content)});
     active_script_idx_ = static_cast<int>(script_tabs_.size() - 1);
+}
+
+int DeltaOverlayController::script_tab_count() const noexcept {
+    std::lock_guard<std::mutex> lk(mu_);
+    return static_cast<int>(script_tabs_.size());
 }
 
 void DeltaOverlayController::select_script_tab(int idx) noexcept {
@@ -219,13 +229,23 @@ Rect DeltaOverlayController::tab_rect(int idx) const noexcept {
     return {win.x + 10.0f, win.y + 52.0f + static_cast<float>(idx) * 44.0f, side_w - 20.0f, 36.0f};
 }
 
+Rect DeltaOverlayController::script_tab_rect(int idx) const noexcept {
+    Rect win = window_rect();
+    const float cx = win.x + 148.0f;
+    const float cy = win.y + 52.0f;
+    return {cx + static_cast<float>(idx) * 98.0f, cy, 94.0f, 26.0f};
+}
+
 Rect DeltaOverlayController::action_button_rect(int idx) const noexcept {
     Rect win = window_rect();
-    const float btn_w = 108.0f;
+    const float btn_w = 104.0f;
     const float btn_h = 34.0f;
     const float y = win.y + win.h - 46.0f;
-    if (idx == 3) { // Close button in top-right header
+    if (idx == 3) {
         return {win.x + win.w - 42.0f, win.y + 8.0f, 32.0f, 28.0f};
+    }
+    if (idx == 4) { // Paste button
+        return {win.x + 148.0f + 3.0f * (btn_w + 10.0f), y, btn_w, btn_h};
     }
     return {win.x + 148.0f + static_cast<float>(idx) * (btn_w + 10.0f), y, btn_w, btn_h};
 }
@@ -271,6 +291,20 @@ void DeltaOverlayController::trigger_save_active() {
     }
 }
 
+void DeltaOverlayController::trigger_paste() {
+    if (!clip_cb_) {
+        broker_.log("WARN", "Clipboard callback unavailable.");
+        return;
+    }
+    std::string pasted = clip_cb_(clip_user_);
+    if (pasted.empty()) {
+        broker_.log("WARN", "Clipboard is empty.");
+        return;
+    }
+    set_editor_text(pasted);
+    broker_.log("INFO", "Pasted " + std::to_string(pasted.size()) + " bytes from clipboard.");
+}
+
 void DeltaOverlayController::trigger_load_file(const std::string& rel_path) {
     std::string content;
     std::string err;
@@ -290,7 +324,8 @@ void DeltaOverlayController::trigger_request_storage_permission() {
     }
 }
 
-bool DeltaOverlayController::on_touch(int action, float x, float y) {
+bool DeltaOverlayController::on_touch(int raw_action, float x, float y) {
+    const int action = normalize_motion_action(raw_action);
     std::unique_lock<std::mutex> lk(mu_);
     if (!expanded_) {
         Rect pill = floating_pill_rect();
@@ -305,9 +340,12 @@ bool DeltaOverlayController::on_touch(int action, float x, float y) {
             pill_y_ = std::clamp(y - drag_dy_, 8.0f, std::max(8.0f, vh_ - 64.0f));
             return true;
         }
+        if (action == kActionCancel && dragging_pill_) {
+            dragging_pill_ = false;
+            return true;
+        }
         if (action == kActionUp && dragging_pill_) {
             dragging_pill_ = false;
-            // Tap without big drag toggles expanded Delta menu
             if (std::abs((x - drag_dx_) - pill_x_) < 10.0f && std::abs((y - drag_dy_) - pill_y_) < 10.0f) {
                 expanded_ = true;
             }
@@ -333,6 +371,18 @@ bool DeltaOverlayController::on_touch(int action, float x, float y) {
             }
         }
         if (active_tab_ == DeltaTab::Editor) {
+            for (int ti = 0; ti < static_cast<int>(script_tabs_.size()); ++ti) {
+                if (script_tab_rect(ti).contains(x, y)) {
+                    active_script_idx_ = ti;
+                    return true;
+                }
+            }
+            if (script_tabs_.size() < 6 && script_tab_rect(static_cast<int>(script_tabs_.size())).contains(x, y)) {
+                int n = static_cast<int>(script_tabs_.size()) + 1;
+                script_tabs_.push_back({"Tab" + std::to_string(n) + ".luau", ""});
+                active_script_idx_ = static_cast<int>(script_tabs_.size()) - 1;
+                return true;
+            }
             if (action_button_rect(0).contains(x, y)) {
                 lk.unlock();
                 trigger_execute();
@@ -348,13 +398,37 @@ bool DeltaOverlayController::on_touch(int action, float x, float y) {
                 trigger_save_active();
                 return true;
             }
+            if (action_button_rect(4).contains(x, y)) {
+                lk.unlock();
+                trigger_paste();
+                return true;
+            }
         } else if (active_tab_ == DeltaTab::Console) {
             if (action_button_rect(1).contains(x, y)) {
                 lk.unlock();
                 broker_.clear_logs();
                 return true;
             }
-        } else if (active_tab_ == DeltaTab::Settings) {
+        } else if (active_tab_ == DeltaTab::Scripts) {
+            auto files = broker_.fs().list_files("");
+            const float cx = win.x + 148.0f;
+            const float cy = win.y + 52.0f;
+            const float cw = win.w - 160.0f;
+            const float ch = win.h - 108.0f;
+            float fy = cy + 30.0f;
+            for (const auto& f : files) {
+                if (fy + 16.0f > cy + ch - 8.0f) break;
+                Rect row{cx + 10.0f, fy - 2.0f, cw - 20.0f, 18.0f};
+                if (row.contains(x, y)) {
+                    lk.unlock();
+                    trigger_load_file(f);
+                    std::lock_guard<std::mutex> lk2(mu_);
+                    active_tab_ = DeltaTab::Editor;
+                    return true;
+                }
+                fy += 20.0f;
+            }
+        } else {
             if (action_button_rect(0).contains(x, y)) {
                 lk.unlock();
                 trigger_request_storage_permission();
@@ -403,7 +477,6 @@ void DeltaOverlayController::build_draw_list(std::vector<drawing::Vertex2D>& out
     append_filled_rect_tris(out_verts, win.x, win.y, win.w, win.h, bg_dark);
     append_stroked_rect_tris(out_verts, win.x, win.y, win.w, win.h, 1.5f, border);
 
-    // Top bar
     append_filled_rect_tris(out_verts, win.x, win.y, win.w, 42.0f, bg_side);
     append_bitmap_text_tris(out_verts, win.x + 14.0f, win.y + 14.0f, 2.0f, accent_cyan, "EPHS DELTA-UI v1.0.0");
     out_texts.push_back({win.x + 14.0f, win.y + 14.0f, 2.0f, accent_cyan, "EPHS DELTA-UI v1.0.0"});
@@ -413,12 +486,10 @@ void DeltaOverlayController::build_draw_list(std::vector<drawing::Vertex2D>& out
     append_bitmap_text_tris(out_verts, win.x + win.w - 175.0f, win.y + 15.0f, 1.6f, badge_col, badge);
     out_texts.push_back({win.x + win.w - 175.0f, win.y + 15.0f, 1.6f, badge_col, badge});
 
-    // Close button [X]
     Rect cls = action_button_rect(3);
     append_filled_rect_tris(out_verts, cls.x, cls.y, cls.w, cls.h, accent_red);
     append_bitmap_text_tris(out_verts, cls.x + 11.0f, cls.y + 8.0f, 1.8f, text_white, "X");
 
-    // Sidebar tabs
     append_filled_rect_tris(out_verts, win.x, win.y + 42.0f, 136.0f, win.h - 42.0f, bg_side);
     static constexpr const char* kTabNames[4] = {"Editor", "Console", "Scripts", "Settings"};
     for (int i = 0; i < 4; ++i) {
@@ -430,26 +501,48 @@ void DeltaOverlayController::build_draw_list(std::vector<drawing::Vertex2D>& out
         out_texts.push_back({tr.x + 12.0f, tr.y + 12.0f, 1.7f, sel ? text_white : text_muted, kTabNames[i]});
     }
 
-    // Content frame
     const float cx = win.x + 148.0f;
     const float cy = win.y + 52.0f;
     const float cw = win.w - 160.0f;
     const float ch = win.h - 108.0f;
-    append_filled_rect_tris(out_verts, cx, cy, cw, ch, bg_card);
-    append_stroked_rect_tris(out_verts, cx, cy, cw, ch, 1.0f, border);
 
     if (active_tab_ == DeltaTab::Editor) {
+        for (int ti = 0; ti < static_cast<int>(script_tabs_.size()); ++ti) {
+            Rect sr = script_tab_rect(ti);
+            bool sel = (ti == active_script_idx_);
+            append_filled_rect_tris(out_verts, sr.x, sr.y, sr.w, sr.h, sel ? bg_card : bg_side);
+            append_stroked_rect_tris(out_verts, sr.x, sr.y, sr.w, sr.h, 1.0f, sel ? accent_cyan : border);
+            std::string lbl = script_tabs_[static_cast<size_t>(ti)].title;
+            if (lbl.size() > 10) lbl.resize(10);
+            append_bitmap_text_tris(out_verts, sr.x + 6.0f, sr.y + 8.0f, 1.25f, sel ? text_white : text_muted, lbl);
+        }
+        if (script_tabs_.size() < 6) {
+            Rect pr = script_tab_rect(static_cast<int>(script_tabs_.size()));
+            append_filled_rect_tris(out_verts, pr.x, pr.y, 28.0f, pr.h, bg_side);
+            append_stroked_rect_tris(out_verts, pr.x, pr.y, 28.0f, pr.h, 1.0f, border);
+            append_bitmap_text_tris(out_verts, pr.x + 9.0f, pr.y + 8.0f, 1.5f, accent_cyan, "+");
+        }
+
+        const float ed_y = cy + 30.0f;
+        const float ed_h = ch - 30.0f;
+        append_filled_rect_tris(out_verts, cx, ed_y, cw, ed_h, bg_card);
+        append_stroked_rect_tris(out_verts, cx, ed_y, cw, ed_h, 1.0f, border);
+
         const std::string buf = script_tabs_.empty() ? "" : script_tabs_[static_cast<size_t>(active_script_idx_)].text;
-        append_bitmap_text_tris(out_verts, cx + 10.0f, cy + 10.0f, 1.5f, text_white,
+        append_bitmap_text_tris(out_verts, cx + 10.0f, ed_y + 10.0f, 1.5f, text_white,
                                 buf.size() > 512 ? buf.substr(0, 512) : buf);
-        static constexpr const char* kBtns[3] = {"Execute", "Clear", "Save"};
-        const Color4 bcols[3] = {accent_green, accent_amber, accent_cyan};
-        for (int b = 0; b < 3; ++b) {
-            Rect br = action_button_rect(b);
+        static constexpr const char* kBtns[4] = {"Execute", "Clear", "Save", "Paste"};
+        const Color4 bcols[4] = {accent_green, accent_amber, accent_cyan, border};
+        const int bidxs[4] = {0, 1, 2, 4};
+        for (int b = 0; b < 4; ++b) {
+            Rect br = action_button_rect(bidxs[b]);
             append_filled_rect_tris(out_verts, br.x, br.y, br.w, br.h, bcols[b]);
-            append_bitmap_text_tris(out_verts, br.x + 14.0f, br.y + 11.0f, 1.6f, bg_dark, kBtns[b]);
+            append_bitmap_text_tris(out_verts, br.x + 12.0f, br.y + 11.0f, 1.55f,
+                                    (b == 3) ? text_white : bg_dark, kBtns[b]);
         }
     } else if (active_tab_ == DeltaTab::Console) {
+        append_filled_rect_tris(out_verts, cx, cy, cw, ch, bg_card);
+        append_stroked_rect_tris(out_verts, cx, cy, cw, ch, 1.0f, border);
         auto logs = broker_.snapshot_logs(16);
         float ly = cy + 10.0f;
         for (const auto& ln : logs) {
@@ -467,16 +560,20 @@ void DeltaOverlayController::build_draw_list(std::vector<drawing::Vertex2D>& out
         append_filled_rect_tris(out_verts, clr.x, clr.y, clr.w, clr.h, accent_amber);
         append_bitmap_text_tris(out_verts, clr.x + 10.0f, clr.y + 11.0f, 1.5f, bg_dark, "Clear Log");
     } else if (active_tab_ == DeltaTab::Scripts) {
+        append_filled_rect_tris(out_verts, cx, cy, cw, ch, bg_card);
+        append_stroked_rect_tris(out_verts, cx, cy, cw, ch, 1.0f, border);
         auto files = broker_.fs().list_files("");
         float fy = cy + 10.0f;
-        append_bitmap_text_tris(out_verts, cx + 10.0f, fy, 1.5f, accent_cyan, "Workspace Scripts:");
+        append_bitmap_text_tris(out_verts, cx + 10.0f, fy, 1.5f, accent_cyan, "Workspace Scripts (tap to load):");
         fy += 20.0f;
         for (const auto& f : files) {
+            if (fy + 16.0f > cy + ch - 8.0f) break;
             append_bitmap_text_tris(out_verts, cx + 14.0f, fy, 1.4f, text_white, f);
-            fy += 16.0f;
-            if (fy > cy + ch - 18.0f) break;
+            fy += 20.0f;
         }
     } else {
+        append_filled_rect_tris(out_verts, cx, cy, cw, ch, bg_card);
+        append_stroked_rect_tris(out_verts, cx, cy, cw, ch, 1.0f, border);
         float sy = cy + 12.0f;
         append_bitmap_text_tris(out_verts, cx + 10.0f, sy, 1.5f, text_white,
                                 broker_.storage_permission_granted() ? "Storage Access: GRANTED" : "Storage Access: SCOPED FALLBACK");
