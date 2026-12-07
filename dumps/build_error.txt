@@ -1,69 +1,70 @@
-build	Run actions/checkout@v4	﻿2026-12-07T08:12:04.3848789Z ##[group]Run actions/checkout@v4
-build	Run actions/checkout@v4	2026-12-07T08:12:04.3849802Z with:
-build	Run actions/checkout@v4	2026-12-07T08:12:04.3850335Z   repository: goodUsername12-test/-Roblox-2.749.1427
-build	Run actions/checkout@v4	2026-12-07T08:12:04.3854210Z   token: ***
-build	Run actions/checkout@v4	2026-12-07T08:12:04.3854660Z   ssh-strict: true
-build	Run actions/checkout@v4	2026-12-07T08:12:04.3855104Z   ssh-user: git
-build	Run actions/checkout@v4	2026-12-07T08:12:04.3855557Z   persist-credentials: true
-build	Run actions/checkout@v4	2026-12-07T08:12:04.3856048Z   clean: true
-build	Run actions/checkout@v4	2026-12-07T08:12:04.3856497Z   sparse-checkout-cone-mode: true
-build	Run actions/checkout@v4	2026-12-07T08:12:04.3857026Z   fetch-depth: 1
-build	Run actions/checkout@v4	2026-12-07T08:12:04.3857464Z   fetch-tags: false
-build	Run actions/checkout@v4	2026-12-07T08:12:04.3857910Z   show-progress: true
-build	Run actions/checkout@v4	2026-12-07T08:12:04.3858356Z   lfs: false
-build	Run actions/checkout@v4	2026-12-07T08:12:04.3858768Z   submodules: false
-build	Run actions/checkout@v4	2026-12-07T08:12:04.3859213Z   set-safe-directory: true
-build	Run actions/checkout@v4	2026-12-07T08:12:04.3859720Z   allow-unsafe-pr-checkout: false
-build	Run actions/checkout@v4	2026-12-07T08:12:04.3860506Z ##[endgroup]
-build	Run actions/checkout@v4	2026-12-07T08:12:04.7220151Z Syncing repository: goodUsername12-test/-Roblox-2.749.1427
-build	Run actions/checkout@v4	2026-12-07T08:12:04.7223195Z ##[group]Getting Git version info
-build	Run actions/checkout@v4	2026-12-07T08:12:04.7224330Z Working directory is '/home/runner/work/-Roblox-2.749.1427/-Roblox-2.749.1427'
-build	Run actions/checkout@v4	2026-12-07T08:12:04.7225909Z [command]/usr/bin/git version
-build	Run actions/checkout@v4	2026-12-07T08:12:04.7284700Z git version 2.56.1
-build	Run actions/checkout@v4	2026-12-07T08:12:04.7293505Z ##[endgroup]
-build	Run actions/checkout@v4	2026-12-07T08:12:04.7314777Z Temporarily overriding HOME='/home/runner/work/_temp/fd907087-bb03-4961-99ca-c5b9b88c7727' before making global git config changes
-build	Run actions/checkout@v4	2026-12-07T08:12:04.7317174Z Adding repository directory to the temporary git global config as a safe directory
-build	Run actions/checkout@v4	2026-12-07T08:12:04.7320743Z [command]/usr/bin/git config --global --add safe.directory /home/runner/work/-Roblox-2.749.1427/-Roblox-2.749.1427
-build	Run actions/checkout@v4	2026-12-07T08:12:04.7412480Z Deleting the contents of '/home/runner/work/-Roblox-2.749.1427/-Roblox-2.749.1427'
-build	Run actions/checkout@v4	2026-12-07T08:12:04.7416455Z ##[group]Initializing the repository
-build	Run actions/checkout@v4	2026-12-07T08:12:04.7422591Z [command]/usr/bin/git init /home/runner/work/-Roblox-2.749.1427/-Roblox-2.749.1427
-build	Run actions/checkout@v4	2026-12-07T08:12:04.7587301Z hint: Using 'master' as the name for the initial branch. This default branch name
-build	Run actions/checkout@v4	2026-12-07T08:12:04.7589050Z hint: will change to "main" in Git 3.0. To configure the initial branch name
-build	Run actions/checkout@v4	2026-12-07T08:12:04.7590278Z hint: to use in all of your new repositories, which will suppress this warning,
-build	Run actions/checkout@v4	2026-12-07T08:12:04.7591021Z hint: call:
-build	Run actions/checkout@v4	2026-12-07T08:12:04.7591664Z hint:
-build	Run actions/checkout@v4	2026-12-07T08:12:04.7592500Z hint: 	git config --global init.defaultBranch <name>
-build	Run actions/checkout@v4	2026-12-07T08:12:04.7593384Z hint:
-build	Run actions/checkout@v4	2026-12-07T08:12:04.7593981Z hint: Names commonly chosen instead of 'master' are 'main', 'trunk' and
-build	Run actions/checkout@v4	2026-12-07T08:12:04.7594904Z hint: 'development'. The just-created branch can be renamed via this command:
-build	Run actions/checkout@v4	2026-12-07T08:12:04.7595625Z hint:
-build	Run actions/checkout@v4	2026-12-07T08:12:04.7596032Z hint: 	git branch -m <name>
-build	Run actions/checkout@v4	2026-12-07T08:12:04.7596833Z hint:
-build	Run actions/checkout@v4	2026-12-07T08:12:04.7597507Z hint: Disable this message with "git config set advice.defaultBranchName false"
-build	Run actions/checkout@v4	2026-12-07T08:12:04.7604129Z Initialized empty Git repository in /home/runner/work/-Roblox-2.749.1427/-Roblox-2.749.1427/.git/
-build	Run actions/checkout@v4	2026-12-07T08:12:04.7619068Z [command]/usr/bin/git remote add origin https://github.com/goodUsername12-test/-Roblox-2.749.1427
-build	Run actions/checkout@v4	2026-12-07T08:12:04.7695260Z ##[endgroup]
-build	Run actions/checkout@v4	2026-12-07T08:12:04.7696559Z ##[group]Disabling automatic garbage collection
-build	Run actions/checkout@v4	2026-12-07T08:12:04.7697713Z [command]/usr/bin/git config --local gc.auto 0
-build	Run actions/checkout@v4	2026-12-07T08:12:04.7750870Z ##[endgroup]
-build	Run actions/checkout@v4	2026-12-07T08:12:04.7753073Z ##[group]Setting up auth
-build	Run actions/checkout@v4	2026-12-07T08:12:04.7762303Z [command]/usr/bin/git config --local --name-only --get-regexp core\.sshCommand
-build	Run actions/checkout@v4	2026-12-07T08:12:04.7803608Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :"
-build	Run actions/checkout@v4	2026-12-07T08:12:04.8392835Z [command]/usr/bin/git config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader
-build	Run actions/checkout@v4	2026-12-07T08:12:04.8429239Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :"
-build	Run actions/checkout@v4	2026-12-07T08:12:04.8724452Z [command]/usr/bin/git config --local --name-only --get-regexp ^includeIf\.gitdir:
-build	Run actions/checkout@v4	2026-12-07T08:12:04.8762935Z [command]/usr/bin/git submodule foreach --recursive git config --local --show-origin --name-only --get-regexp remote.origin.url
-build	Run actions/checkout@v4	2026-12-07T08:12:04.9065009Z [command]/usr/bin/git config --local http.https://github.com/.extraheader AUTHORIZATION: basic ***
-build	Run actions/checkout@v4	2026-12-07T08:12:04.9117443Z ##[endgroup]
-build	Run actions/checkout@v4	2026-12-07T08:12:04.9118521Z ##[group]Fetching the repository
-build	Run actions/checkout@v4	2026-12-07T08:12:04.9133642Z [command]/usr/bin/git -c protocol.version=2 fetch --no-tags --prune --no-recurse-submodules --depth=1 origin +8ff0bccb8775654b24485d1e44798960f83a76b9bd5d55012bc103a0e3b66d26:refs/remotes/origin/main
-build	Run actions/checkout@v4	2026-12-07T08:12:05.2145860Z ##[error]fatal: couldn't find remote ref 8ff0bccb8775654b24485d1e44798960f83a76b9bd5d55012bc103a0e3b66d26
-build	Run actions/checkout@v4	2026-12-07T08:12:05.2159434Z The process '/usr/bin/git' failed with exit code 128
-build	Run actions/checkout@v4	2026-12-07T08:12:05.2160596Z Waiting 16 seconds before trying again
-build	Run actions/checkout@v4	2026-12-07T08:12:21.2166547Z [command]/usr/bin/git -c protocol.version=2 fetch --no-tags --prune --no-recurse-submodules --depth=1 origin +8ff0bccb8775654b24485d1e44798960f83a76b9bd5d55012bc103a0e3b66d26:refs/remotes/origin/main
-build	Run actions/checkout@v4	2026-12-07T08:12:21.5036785Z ##[error]fatal: couldn't find remote ref 8ff0bccb8775654b24485d1e44798960f83a76b9bd5d55012bc103a0e3b66d26
-build	Run actions/checkout@v4	2026-12-07T08:12:21.5067452Z The process '/usr/bin/git' failed with exit code 128
-build	Run actions/checkout@v4	2026-12-07T08:12:21.5068267Z Waiting 18 seconds before trying again
-build	Run actions/checkout@v4	2026-12-07T08:12:39.5080500Z [command]/usr/bin/git -c protocol.version=2 fetch --no-tags --prune --no-recurse-submodules --depth=1 origin +8ff0bccb8775654b24485d1e44798960f83a76b9bd5d55012bc103a0e3b66d26:refs/remotes/origin/main
-build	Run actions/checkout@v4	2026-12-07T08:12:39.7903445Z ##[error]fatal: couldn't find remote ref 8ff0bccb8775654b24485d1e44798960f83a76b9bd5d55012bc103a0e3b66d26
-build	Run actions/checkout@v4	2026-12-07T08:12:39.7967403Z ##[error]The process '/usr/bin/git' failed with exit code 128
+build	Run actions/checkout@v4	﻿2026-12-07T08:23:47.0063414Z ##[group]Run actions/checkout@v4
+build	Run actions/checkout@v4	2026-12-07T08:23:47.0064250Z with:
+build	Run actions/checkout@v4	2026-12-07T08:23:47.0064541Z   ref: main
+build	Run actions/checkout@v4	2026-12-07T08:23:47.0064846Z   repository: goodUsername12-test/-Roblox-2.749.1427
+build	Run actions/checkout@v4	2026-12-07T08:23:47.0067043Z   token: ***
+build	Run actions/checkout@v4	2026-12-07T08:23:47.0067306Z   ssh-strict: true
+build	Run actions/checkout@v4	2026-12-07T08:23:47.0067569Z   ssh-user: git
+build	Run actions/checkout@v4	2026-12-07T08:23:47.0067842Z   persist-credentials: true
+build	Run actions/checkout@v4	2026-12-07T08:23:47.0068390Z   clean: true
+build	Run actions/checkout@v4	2026-12-07T08:23:47.0068696Z   sparse-checkout-cone-mode: true
+build	Run actions/checkout@v4	2026-12-07T08:23:47.0068994Z   fetch-depth: 1
+build	Run actions/checkout@v4	2026-12-07T08:23:47.0069232Z   fetch-tags: false
+build	Run actions/checkout@v4	2026-12-07T08:23:47.0069510Z   show-progress: true
+build	Run actions/checkout@v4	2026-12-07T08:23:47.0069807Z   lfs: false
+build	Run actions/checkout@v4	2026-12-07T08:23:47.0070076Z   submodules: false
+build	Run actions/checkout@v4	2026-12-07T08:23:47.0070386Z   set-safe-directory: true
+build	Run actions/checkout@v4	2026-12-07T08:23:47.0070674Z   allow-unsafe-pr-checkout: false
+build	Run actions/checkout@v4	2026-12-07T08:23:47.0071123Z ##[endgroup]
+build	Run actions/checkout@v4	2026-12-07T08:23:51.0711571Z Syncing repository: goodUsername12-test/-Roblox-2.749.1427
+build	Run actions/checkout@v4	2026-12-07T08:23:51.0713539Z ##[group]Getting Git version info
+build	Run actions/checkout@v4	2026-12-07T08:23:51.0714845Z Working directory is '/home/runner/work/-Roblox-2.749.1427/-Roblox-2.749.1427'
+build	Run actions/checkout@v4	2026-12-07T08:23:51.0715873Z [command]/usr/bin/git version
+build	Run actions/checkout@v4	2026-12-07T08:23:51.0716503Z git version 2.56.1
+build	Run actions/checkout@v4	2026-12-07T08:23:51.0730276Z ##[endgroup]
+build	Run actions/checkout@v4	2026-12-07T08:23:51.0739751Z Temporarily overriding HOME='/home/runner/work/_temp/4e771392-460a-4937-83f2-927e987a6e0c' before making global git config changes
+build	Run actions/checkout@v4	2026-12-07T08:23:51.0740816Z Adding repository directory to the temporary git global config as a safe directory
+build	Run actions/checkout@v4	2026-12-07T08:23:51.0743700Z [command]/usr/bin/git config --global --add safe.directory /home/runner/work/-Roblox-2.749.1427/-Roblox-2.749.1427
+build	Run actions/checkout@v4	2026-12-07T08:23:51.0834534Z Deleting the contents of '/home/runner/work/-Roblox-2.749.1427/-Roblox-2.749.1427'
+build	Run actions/checkout@v4	2026-12-07T08:23:51.0837999Z ##[group]Initializing the repository
+build	Run actions/checkout@v4	2026-12-07T08:23:51.0841138Z [command]/usr/bin/git init /home/runner/work/-Roblox-2.749.1427/-Roblox-2.749.1427
+build	Run actions/checkout@v4	2026-12-07T08:23:51.1685450Z hint: Using 'master' as the name for the initial branch. This default branch name
+build	Run actions/checkout@v4	2026-12-07T08:23:51.1686614Z hint: will change to "main" in Git 3.0. To configure the initial branch name
+build	Run actions/checkout@v4	2026-12-07T08:23:51.1687183Z hint: to use in all of your new repositories, which will suppress this warning,
+build	Run actions/checkout@v4	2026-12-07T08:23:51.1687629Z hint: call:
+build	Run actions/checkout@v4	2026-12-07T08:23:51.1687890Z hint:
+build	Run actions/checkout@v4	2026-12-07T08:23:51.1688276Z hint: 	git config --global init.defaultBranch <name>
+build	Run actions/checkout@v4	2026-12-07T08:23:51.1688590Z hint:
+build	Run actions/checkout@v4	2026-12-07T08:23:51.1688918Z hint: Names commonly chosen instead of 'master' are 'main', 'trunk' and
+build	Run actions/checkout@v4	2026-12-07T08:23:51.1689376Z hint: 'development'. The just-created branch can be renamed via this command:
+build	Run actions/checkout@v4	2026-12-07T08:23:51.1689751Z hint:
+build	Run actions/checkout@v4	2026-12-07T08:23:51.1690042Z hint: 	git branch -m <name>
+build	Run actions/checkout@v4	2026-12-07T08:23:51.1690389Z hint:
+build	Run actions/checkout@v4	2026-12-07T08:23:51.1690811Z hint: Disable this message with "git config set advice.defaultBranchName false"
+build	Run actions/checkout@v4	2026-12-07T08:23:51.1716324Z Initialized empty Git repository in /home/runner/work/-Roblox-2.749.1427/-Roblox-2.749.1427/.git/
+build	Run actions/checkout@v4	2026-12-07T08:23:51.1723494Z [command]/usr/bin/git remote add origin https://github.com/goodUsername12-test/-Roblox-2.749.1427
+build	Run actions/checkout@v4	2026-12-07T08:23:51.1792815Z ##[endgroup]
+build	Run actions/checkout@v4	2026-12-07T08:23:51.1793385Z ##[group]Disabling automatic garbage collection
+build	Run actions/checkout@v4	2026-12-07T08:23:51.1795935Z [command]/usr/bin/git config --local gc.auto 0
+build	Run actions/checkout@v4	2026-12-07T08:23:51.1818550Z ##[endgroup]
+build	Run actions/checkout@v4	2026-12-07T08:23:51.1819175Z ##[group]Setting up auth
+build	Run actions/checkout@v4	2026-12-07T08:23:51.1823332Z [command]/usr/bin/git config --local --name-only --get-regexp core\.sshCommand
+build	Run actions/checkout@v4	2026-12-07T08:23:51.1844887Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :"
+build	Run actions/checkout@v4	2026-12-07T08:23:51.6729812Z [command]/usr/bin/git config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader
+build	Run actions/checkout@v4	2026-12-07T08:23:51.6755119Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :"
+build	Run actions/checkout@v4	2026-12-07T08:23:51.6935332Z [command]/usr/bin/git config --local --name-only --get-regexp ^includeIf\.gitdir:
+build	Run actions/checkout@v4	2026-12-07T08:23:51.6951089Z [command]/usr/bin/git submodule foreach --recursive git config --local --show-origin --name-only --get-regexp remote.origin.url
+build	Run actions/checkout@v4	2026-12-07T08:23:51.7122818Z [command]/usr/bin/git config --local http.https://github.com/.extraheader AUTHORIZATION: basic ***
+build	Run actions/checkout@v4	2026-12-07T08:23:51.7153974Z ##[endgroup]
+build	Run actions/checkout@v4	2026-12-07T08:23:51.7154577Z ##[group]Fetching the repository
+build	Run actions/checkout@v4	2026-12-07T08:23:51.7160919Z [command]/usr/bin/git -c protocol.version=2 fetch --no-tags --prune --no-recurse-submodules --depth=1 origin +refs/heads/main*:refs/remotes/origin/main* +refs/tags/main*:refs/tags/main*
+build	Run actions/checkout@v4	2026-12-07T08:23:52.0081496Z ##[error]fatal: mismatched algorithms: client sha1; server sha256
+build	Run actions/checkout@v4	2026-12-07T08:23:52.0094558Z The process '/usr/bin/git' failed with exit code 128
+build	Run actions/checkout@v4	2026-12-07T08:23:52.0095143Z Waiting 20 seconds before trying again
+build	Run actions/checkout@v4	2026-12-07T08:24:12.0138860Z [command]/usr/bin/git -c protocol.version=2 fetch --no-tags --prune --no-recurse-submodules --depth=1 origin +refs/heads/main*:refs/remotes/origin/main* +refs/tags/main*:refs/tags/main*
+build	Run actions/checkout@v4	2026-12-07T08:24:12.1548658Z ##[error]fatal: mismatched algorithms: client sha1; server sha256
+build	Run actions/checkout@v4	2026-12-07T08:24:12.1569450Z The process '/usr/bin/git' failed with exit code 128
+build	Run actions/checkout@v4	2026-12-07T08:24:12.1570027Z Waiting 15 seconds before trying again
+build	Run actions/checkout@v4	2026-12-07T08:24:27.1612936Z [command]/usr/bin/git -c protocol.version=2 fetch --no-tags --prune --no-recurse-submodules --depth=1 origin +refs/heads/main*:refs/remotes/origin/main* +refs/tags/main*:refs/tags/main*
+build	Run actions/checkout@v4	2026-12-07T08:24:27.2843728Z ##[error]fatal: mismatched algorithms: client sha1; server sha256
+build	Run actions/checkout@v4	2026-12-07T08:24:27.2888690Z ##[error]The process '/usr/bin/git' failed with exit code 128
