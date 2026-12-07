@@ -5,10 +5,13 @@ on:
 permissions:
   contents: write
   issues: write
+  actions: write
 jobs:
   apply:
     if: github.event.issue.number == 1 && startsWith(github.event.comment.body, 'EPHS-APPLY ')
     runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     steps:
       - run: git clone --depth 1 "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" .
       - uses: actions/github-script@v7
@@ -32,10 +35,13 @@ jobs:
             fs.writeFileSync('ephs-update.sha256', `${sha}  ephs-update.tar.xz\n`);
       - run: |
           sha256sum -c ephs-update.sha256
+          cp -r .github /tmp/gh_keep
           tar -xJf ephs-update.tar.xz
+          rm -rf .github && cp -r /tmp/gh_keep .github
           rm -f ephs-update.tar.xz ephs-update.sha256
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git add -A
           git commit -m "Apply EPHS update" || exit 0
           git push origin main
+          gh workflow run build.yml --ref main
