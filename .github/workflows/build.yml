@@ -1,4 +1,4 @@
-name: Build libephs.so & APK (arm64-v8a)
+name: Build EPHS libephs.so, Host Tests & Signed APK (arm64-v8a)
 on:
   push:
     branches: [ main ]
@@ -24,68 +24,11 @@ jobs:
             -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-26 -DCMAKE_BUILD_TYPE=Release
           cmake --build build --parallel
           "$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip" --strip-all build/libephs.so
-      - name: Inspect Bundle, Dump Missing Offsets, Package & Sign APK
-        run: |
-          sudo apt-get update && sudo apt-get install -y patchelf unzip zip
-          mkdir -p apk_work/unzipped apk_work/signed_out
-          curl -fL -o apk_work/base.zip "https://github.com/goodUsername12-test/-Roblox-2.749.1427/releases/download/Roblox/com.roblox.client_2.749.1427-24086_minAPI26.arm64m.zip"
-          file apk_work/base.zip
-          unzip -l apk_work/base.zip | head -n 40
-          unzip -q apk_work/base.zip -d apk_work/unzipped
-          BUILD_TOOLS=$(ls -d "$ANDROID_HOME/build-tools/"* | sort -V | tail -n 1)
-          keytool -genkey -v -keystore apk_work/debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=EPHS,O=Android,C=US"
-          PATCHED=0
-          LIBROBLOX_PATH=""
-          APKS=$(find apk_work/unzipped -type f \( -name "*.apk" -o -name "*.apks" \) | sort)
-          if [ -z "$APKS" ] && [ -f apk_work/unzipped/lib/arm64-v8a/libroblox.so ]; then
-            cp build/libephs.so apk_work/unzipped/lib/arm64-v8a/libephs.so
-            patchelf --add-needed libephs.so apk_work/unzipped/lib/arm64-v8a/libroblox.so
-            LIBROBLOX_PATH="apk_work/unzipped/lib/arm64-v8a/libroblox.so"
-            (cd apk_work/unzipped && zip -qr ../repack_universal.apk .)
-            "$BUILD_TOOLS/zipalign" -f -p 4 apk_work/repack_universal.apk apk_work/aligned_universal.apk
-            "$BUILD_TOOLS/apksigner" sign --ks apk_work/debug.keystore --ks-pass pass:android --key-pass pass:android --out apk_work/signed_out/ephs-roblox-2.749.1427.apk apk_work/aligned_universal.apk
-            PATCHED=1
-          else
-            for apk in $APKS; do
-              bn=$(basename "$apk")
-              if unzip -l "$apk" | grep -q "lib/arm64-v8a/libroblox.so"; then
-                mkdir -p "apk_work/w_$bn"
-                unzip -q "$apk" -d "apk_work/w_$bn"
-                cp build/libephs.so "apk_work/w_$bn/lib/arm64-v8a/libephs.so"
-                patchelf --add-needed libephs.so "apk_work/w_$bn/lib/arm64-v8a/libroblox.so"
-                LIBROBLOX_PATH="apk_work/w_$bn/lib/arm64-v8a/libroblox.so"
-                (cd "apk_work/w_$bn" && zip -qr "../rep_$bn" .)
-                "$BUILD_TOOLS/zipalign" -f -p 4 "apk_work/rep_$bn" "apk_work/al_$bn"
-                "$BUILD_TOOLS/apksigner" sign --ks apk_work/debug.keystore --ks-pass pass:android --key-pass pass:android --out "apk_work/signed_out/$bn" "apk_work/al_$bn"
-                PATCHED=$((PATCHED + 1))
-              else
-                "$BUILD_TOOLS/zipalign" -f -p 4 "$apk" "apk_work/al_$bn"
-                "$BUILD_TOOLS/apksigner" sign --ks apk_work/debug.keystore --ks-pass pass:android --key-pass pass:android --out "apk_work/signed_out/$bn" "apk_work/al_$bn"
-              fi
-            done
-          fi
-          OBJDUMP="$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-objdump"
-          echo "EPHS-CI-REPORT run=$GITHUB_RUN_ID patched=$PATCHED" > /tmp/ci_rep.txt
-          echo '```' >> /tmp/ci_rep.txt
-          echo "=== libephs.so ===" >> /tmp/ci_rep.txt
-          ls -lh build/libephs.so >> /tmp/ci_rep.txt
-          if [ -n "$LIBROBLOX_PATH" ]; then
-            echo "=== get_extraspace 0x01f678e4 ===" >> /tmp/ci_rep.txt
-            "$OBJDUMP" -d --start-address=0x01f678e0 --stop-address=0x01f67960 "$LIBROBLOX_PATH" >> /tmp/ci_rep.txt || true
-            echo "=== task.spawn entry 0x023aab40..0x023aac20 ===" >> /tmp/ci_rep.txt
-            "$OBJDUMP" -d --start-address=0x023aab40 --stop-address=0x023aac20 "$LIBROBLOX_PATH" >> /tmp/ci_rep.txt || true
-            echo "=== loadstring entry 0x040e4df0..0x040e4f10 ===" >> /tmp/ci_rep.txt
-            "$OBJDUMP" -d --start-address=0x040e4df0 --stop-address=0x040e4f10 "$LIBROBLOX_PATH" >> /tmp/ci_rep.txt || true
-            echo "=== nativePassInputBatch 0x02a0d228 ===" >> /tmp/ci_rep.txt
-            "$OBJDUMP" -d --start-address=0x02a0d228 --stop-address=0x02a0d360 "$LIBROBLOX_PATH" >> /tmp/ci_rep.txt || true
-          fi
-          echo '```' >> /tmp/ci_rep.txt
-          gh issue comment 1 --body-file /tmp/ci_rep.txt || true
-          test "$PATCHED" -gt 0
-          (cd apk_work/signed_out && zip -qr ../../ephs-roblox-2.749.1427-signed-bundle.zip .)
+      - name: Package, Sign & Analyze APK
+        run: bash scripts/ci_package.sh
       - uses: actions/upload-artifact@v4
         with:
           name: ephs-roblox-2.749.1427-arm64
           path: |
             build/libephs.so
-            ephs-roblox-2.749.1427-signed-bundle.zip
+            ephs-roblox-2.749.1427.apk
