@@ -1,8 +1,6 @@
 #!/usr/bin/env python3
-"""Offline ELF64 AArch64 string-xref and disassembly extractor for libroblox.so (2.749.1427)."""
+"""Targeted ELF64 AArch64 extractor for remaining Roblox 2.749.1427 Luau/ExtraSpace/TaskScheduler offsets."""
 
-import os
-import re
 import struct
 import subprocess
 import sys
@@ -28,6 +26,13 @@ def find_elf_sections(data: bytes):
     return sections
 
 
+def vaddr_to_offset(sections: dict, vaddr: int):
+    for _, (sa, fo, sz) in sections.items():
+        if sa != 0 and sa <= vaddr < sa + sz:
+            return fo + (vaddr - sa)
+    return None
+
+
 def find_string_vaddr(data: bytes, sections: dict, needle: bytes):
     hits = []
     for sname in (".rodata", ".data.rel.ro", ".data"):
@@ -40,27 +45,22 @@ def find_string_vaddr(data: bytes, sections: dict, needle: bytes):
             idx = chunk.find(needle, start)
             if idx < 0:
                 break
-            # Require NUL-terminated match or exact prefix
-            if idx + len(needle) <= len(chunk):
-                hits.append(vaddr + idx)
+            hits.append(vaddr + idx)
             start = idx + 1
     return hits
 
 
 def scan_adrp_add_xrefs(data: bytes, text_vaddr: int, text_off: int, text_sz: int, targets: set):
-    """Find ADRP+ADD pairs in AArch64 .text pointing to exact target VAs."""
     results = {t: [] for t in targets}
     if not targets:
         return results
     target_pages = {t & ~0xFFF for t in targets}
     chunk = data[text_off : text_off + text_sz]
     n = len(chunk) // 4
-    # Track last ADRP per register (0..30) within a 12-instruction window
     last_adrp = {}
     for idx in range(n):
         insn = struct.unpack_from("<I", chunk, idx * 4)[0]
         pc = text_vaddr + idx * 4
-        # ADRP: op=1 (bit31), bits[28:24]=10000 -> mask 0x9F000000 == 0x90000000
         if (insn & 0x9F000000) == 0x90000000:
             rd = insn & 0x1F
             immlo = (insn >> 29) & 0x3
@@ -71,7 +71,6 @@ def scan_adrp_add_xrefs(data: bytes, text_vaddr: int, text_off: int, text_sz: in
             page = (pc & ~0xFFF) + (imm << 12)
             if page in target_pages:
                 last_adrp[rd] = (idx, page)
-        # ADD (immediate, 64-bit, no shift or lsl #12=0): bits[31:22]=1001000100 -> mask 0xFFC00000 == 0x91000000
         elif (insn & 0xFF800000) == 0x91000000:
             rd = insn & 0x1F
             rn = (insn >> 5) & 0x1F
@@ -85,7 +84,6 @@ def scan_adrp_add_xrefs(data: bytes, text_vaddr: int, text_off: int, text_sz: in
                         results[val].append(pc)
                 if rd == rn:
                     del last_adrp[rn]
-        # ADR: bits[31:24] op=0, 10000 -> mask 0x9F000000 == 0x10000000
         elif (insn & 0x9F000000) == 0x10000000:
             immlo = (insn >> 29) & 0x3
             immhi = (insn >> 5) & 0x7FFFF
@@ -98,7 +96,7 @@ def scan_adrp_add_xrefs(data: bytes, text_vaddr: int, text_off: int, text_sz: in
     return results
 
 
-def objdump_range(objdump_bin: str, so_path: str, start: int, stop: int) -> str:
+def objdump_range(objdump_bin: str, so_path: str, start: int, stop: int, max_lines: int = 55) -> str:
     try:
         out = subprocess.check_output(
             [
@@ -111,8 +109,8 @@ def objdump_range(objdump_bin: str, so_path: str, start: int, stop: int) -> str:
             stderr=subprocess.STDOUT,
             text=True,
         )
-        lines = [ln for ln in out.splitlines() if ":" in ln]
-        return "\n".join(lines[-80:])
+        lines = [ln for ln in out.splitlines() if ln.startswith(" ")]
+        return "\n".join(lines[:max_lines])
     except Exception as exc:
         return f"<objdump error: {exc}>"
 
@@ -129,50 +127,61 @@ def main():
 
     sections = find_elf_sections(data)
     text_vaddr, text_off, text_sz = sections[".text"]
-    print(f"ELF .text=0x{text_vaddr:x}..0x{text_vaddr + text_sz:x} size=0x{text_sz:x}")
+    print(f"ELF .text=0x{text_vaddr:x}..0x{text_vaddr + text_sz:x}")
 
     needles = [
         b"printidentity\x00",
         b"Execute script in new thread, name: %s, identity: %u\x00",
+        b"error in error handling\x00",
         b"TaskSchedulerJobInGameThreads\x00",
-        b"WaitingHybridScriptsJob\x00",
-        b"newcclosure\x00",
-        b"xpcall\x00",
-        b"pcall\x00",
-        b"getfenv\x00",
-        b"setfenv\x00",
-        b"loadstring\x00",
     ]
     str_map = {}
     targets = set()
     for nd in needles:
         hits = find_string_vaddr(data, sections, nd)
         label = nd[:-1].decode("ascii", errors="replace")
-        str_map[label] = hits[:4]
-        for h in hits[:4]:
+        str_map[label] = hits[:3]
+        for h in hits[:3]:
             targets.add(h)
-        print(f"STR '{label}': {[hex(x) for x in hits[:4]]}")
+        print(f"STR '{label}': {[hex(x) for x in hits[:3]]}")
 
     xrefs = scan_adrp_add_xrefs(data, text_vaddr, text_off, text_sz, targets)
     for label, addrs in str_map.items():
         for a in addrs:
             xs = xrefs.get(a, [])
             if xs:
-                print(f"XREF '{label}' (0x{a:x}): {[hex(x) for x in xs[:6]]}")
+                print(f"XREF '{label}' (0x{a:x}): {[hex(x) for x in xs[:4]]}")
                 for x in xs[:2]:
-                    print(f"--- disasm around xref 0x{x:x} ({label}) ---")
-                    print(objdump_range(objdump_bin, so_path, max(text_vaddr, x - 0x60), x + 0xC0))
+                    print(f"--- disasm xref 0x{x:x} ({label}) ---")
+                    print(objdump_range(objdump_bin, so_path, max(text_vaddr, x - 0x50), x + 0xA0, 50))
 
     fixed_funcs = [
-        ("cap_check_0x021b63ac", 0x021b63a0, 0x021b64c0),
-        ("luau_load_wrap_0x02305ef8", 0x02305ef0, 0x02306060),
-        ("lua_getfield_cand_0x02305394", 0x02305390, 0x02305470),
-        ("loadstring_helper_0x0230598c", 0x02305970, 0x02305a80),
-        ("loadstring_helper_0x02308c40", 0x02308c30, 0x02308d40),
+        ("cap_check_0x021b63ac", 0x021b63ac, 0x021b6480, 40),
+        ("luau_load_wrap_0x02305ef8", 0x02305ef8, 0x02306020, 45),
+        ("lua_pushcclosurek_0x02226908", 0x02226908, 0x02226a20, 45),
+        ("lua_setfield_0x022257c8", 0x022257c8, 0x022258a0, 40),
+        ("lua_getfield_0x022265b8", 0x022265b8, 0x02226680, 40),
+        ("lua_settop_0x022263d4", 0x022263d4, 0x02226490, 35),
+        ("lua_pushstring_0x0222e4e0", 0x0222e4e0, 0x0222e580, 35),
+        ("lua_pcall_0x02225f00", 0x02225ef0, 0x02226140, 55),
     ]
-    for title, s, e in fixed_funcs:
+    for title, s, e, ml in fixed_funcs:
         print(f"--- {title} ---")
-        print(objdump_range(objdump_bin, so_path, s, e))
+        print(objdump_range(objdump_bin, so_path, s, e, ml))
+
+    # Dump WaitingHybridScriptsJob vtable (0x64c59c0)
+    vt_off = vaddr_to_offset(sections, 0x64c59c0)
+    if vt_off is not None:
+        print("--- WaitingHybridScriptsJob vtable @ 0x64c59c0 ---")
+        for slot in range(12):
+            ptr = struct.unpack_from("<Q", data, vt_off + slot * 8)[0]
+            print(f"  vtable[{slot}] (+0x{slot*8:02x}) = 0x{ptr:x}")
+        # Disassemble slot 4 and slot 5 (typical TaskScheduler Job::step)
+        for slot in (4, 5, 6):
+            ptr = struct.unpack_from("<Q", data, vt_off + slot * 8)[0]
+            if text_vaddr <= ptr < text_vaddr + text_sz:
+                print(f"--- vtable[{slot}] 0x{ptr:x} ---")
+                print(objdump_range(objdump_bin, so_path, ptr, ptr + 0x90, 28))
 
 
 if __name__ == "__main__":

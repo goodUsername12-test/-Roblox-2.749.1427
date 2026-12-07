@@ -5,6 +5,7 @@
 #include "ephs/stealth_guard.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstring>
 #include <fstream>
@@ -44,7 +45,7 @@ unc::RuntimeBroker* g_broker = nullptr;
 using FnEglSwapBuffers = EGLBoolean (*)(EGLDisplay, EGLSurface);
 FnEglSwapBuffers g_orig_egl_swap = nullptr;
 
-using FnNativePassInputBatch = void (*)(JNIEnv*, jobject, jintArray, jfloatArray, jint, jint);
+using FnNativePassInputBatch = void (*)(JNIEnv*, jclass, jintArray, jfloatArray, jint, jint, jint, jint);
 std::uintptr_t g_orig_input_addr = 0;
 std::atomic<bool> g_input_hook_done{false};
 std::atomic<int> g_input_hook_attempts{0};
@@ -175,9 +176,10 @@ struct GlOverlayProgram {
 
 GlOverlayProgram g_gl_overlay;
 
-void JNICALL hooked_native_pass_input_batch(JNIEnv* env, jobject thiz,
+void JNICALL hooked_native_pass_input_batch(JNIEnv* env, jclass cls,
                                             jintArray ptr_ids, jfloatArray coords,
-                                            jint count, jint event_type) {
+                                            jint count, jint event_type,
+                                            jint arg4, jint arg5) {
     if (g_ui && env && coords && count >= 1) {
         jfloat xy[2]{0.0f, 0.0f};
         env->GetFloatArrayRegion(coords, 0, 2, xy);
@@ -191,7 +193,7 @@ void JNICALL hooked_native_pass_input_batch(JNIEnv* env, jobject thiz,
     }
     if (g_orig_input_addr != 0) {
         reinterpret_cast<FnNativePassInputBatch>(g_orig_input_addr)(
-            env, thiz, ptr_ids, coords, count, event_type);
+            env, cls, ptr_ids, coords, count, event_type, arg4, arg5);
     }
 }
 
@@ -212,15 +214,15 @@ bool try_install_jni_input_hook() {
     jclass cls = android::find_app_class(env, "com.roblox.engine.jni.NativeInputInterface");
     if (cls) {
         static constexpr const char* kMethodName = "nativePassInputBatch";
-        static constexpr const char* kSig = "([I[FII)V";
-        jmethodID mid = env->GetMethodID(cls, kMethodName, kSig);
+        static constexpr const char* kSig = "([I[FIIII)V";
+        jmethodID mid = env->GetStaticMethodID(cls, kMethodName, kSig);
         if (!mid) {
             env->ExceptionClear();
-            mid = env->GetStaticMethodID(cls, kMethodName, kSig);
-            if (!mid) env->ExceptionClear();
-        }
-        if (mid) {
-            JNINativeMethod nm{kMethodName, kSig, reinterpret_cast<void*>(&hooked_native_pass_input_batch)};
+        } else {
+            JNINativeMethod nm{
+                const_cast<char*>(kMethodName),
+                const_cast<char*>(kSig),
+                reinterpret_cast<void*>(&hooked_native_pass_input_batch)};
             if (env->RegisterNatives(cls, &nm, 1) == JNI_OK) {
                 installed = true;
                 g_input_hook_done.store(true, std::memory_order_release);

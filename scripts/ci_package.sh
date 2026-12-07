@@ -94,8 +94,9 @@ OBJDUMP="$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm
 {
   echo "EPHS-CI-REPORT run=$GITHUB_RUN_ID apk=ephs-roblox-2.749.1427.apk"
   echo '```'
-  echo "=== APK Badging ==="
-  "$BUILD_TOOLS/aapt2" dump badging ephs-roblox-2.749.1427.apk | head -n 20 || true
+  echo "=== APK Badging & Manifest Authorities ==="
+  "$BUILD_TOOLS/aapt2" dump badging ephs-roblox-2.749.1427.apk | head -n 15 || true
+  "$BUILD_TOOLS/aapt2" dump xmltree ephs-roblox-2.749.1427.apk --file AndroidManifest.xml | grep -E "package=|extractNativeLibs|authorities" | head -n 25 || true
   echo "=== APK Compression Check ==="
   unzip -lv ephs-roblox-2.749.1427.apk | grep -E "resources\.arsc|libroblox\.so|libephs\.so" || true
   echo "=== DT_NEEDED Check ==="
@@ -111,7 +112,7 @@ OBJDUMP="$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm
   echo "=== ELF Relocations for eglSwapBuffers ==="
   readelf -r "$LIBROBLOX_PATH" | grep -i "eglSwapBuffers" || true
   echo "=== Automated Offset Extraction ==="
-  python3 scripts/analyze_libroblox.py "$LIBROBLOX_PATH" "$OBJDUMP" | head -n 320 || true
+  python3 scripts/analyze_libroblox.py "$LIBROBLOX_PATH" "$OBJDUMP" || true
   echo '```'
 } > /tmp/ci_rep.txt
 
