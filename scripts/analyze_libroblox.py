@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Extract exact ExtraSpace identity/capabilities offsets, raw luau_load, lua_tolstring/pushboolean, and RELR vtable."""
+"""Final verification pass: WaitingHybridScriptsJob::step, lua_pushboolean, ExtraSpace identity/capabilities."""
 
 import subprocess
 import sys
 
 
-def objdump_range(objdump_bin: str, so_path: str, start: int, stop: int, max_lines: int = 65) -> str:
+def objdump_range(objdump_bin: str, so_path: str, start: int, stop: int, max_lines: int = 75) -> str:
     try:
         out = subprocess.check_output(
             [
@@ -29,28 +29,17 @@ def main():
     objdump_bin = sys.argv[2]
 
     targets = [
-        ("cap_compute_0x040aaa0c", 0x040aaa0c, 0x040aaad0, 50),
-        ("closure_sec_0x040aa9b0", 0x040aa9b0, 0x040aaa0c, 30),
-        ("luau_load_inner_0x02305fa4", 0x02305fa4, 0x02306120, 65),
-        ("luaL_checklstring_0x0230c860", 0x0230c860, 0x0230c8e0, 35),
-        ("lua_pushnumber_and_bool_0x022277a8", 0x022277a8, 0x02227900, 65),
-        ("lua_tolstring_area_0x02227900", 0x02227900, 0x02227d20, 95),
-        ("ScriptContext_runScript_0x02301c1c", 0x02301c1c, 0x02301de0, 70),
+        ("WaitingHybrid_v7_0x040e7614", 0x040e75a0, 0x040e7820, 95),
+        ("WaitingHybrid_v9_0x02426768", 0x02426768, 0x02426880, 50),
+        ("ExtraSpace_script_0x0222f2a0", 0x0222f2a0, 0x0222f350, 40),
+        ("lua_pushbool_nil_0x02227c40", 0x02227c00, 0x02227d40, 65),
+        ("lua_rawget_set_0x022264a0", 0x022264a0, 0x022265b8, 55),
+        ("ScriptContext_openState_0x023035c4", 0x023035c4, 0x02303780, 65),
+        ("Identity_check_0x040aaa54", 0x040aaa54, 0x040aac40, 80),
     ]
     for title, s, e, ml in targets:
         print(f"=== {title} ===")
         print(objdump_range(objdump_bin, so_path, s, e, ml))
-
-    # Decode RELR/RELA for WaitingHybridScriptsJob vtable 0x64c59c0 using llvm-readelf
-    llvm_readelf = objdump_bin.replace("llvm-objdump", "llvm-readelf")
-    try:
-        out = subprocess.check_output([llvm_readelf, "-r", so_path], text=True, stderr=subprocess.STDOUT)
-        hits = [ln for ln in out.splitlines() if "064c59" in ln or "064c5a" in ln]
-        print("=== llvm-readelf -r 0x64c59xx ===")
-        for ln in hits[:20]:
-            print(ln)
-    except Exception as exc:
-        print("llvm-readelf error:", exc)
 
 
 if __name__ == "__main__":
