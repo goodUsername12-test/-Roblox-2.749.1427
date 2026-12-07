@@ -99,7 +99,9 @@ keytool -genkey -v -keystore apk_work/debug.keystore \
   echo '```'
   ls -lh build/libephs.so ephs-roblox-2.749.1427.apk
   echo "=== Base APKs ==="
-  echo "$APKS"
+  ls -la apk_work/unzipped | head -n 30
+  echo "=== libtrampoline.so dynsym ==="
+  "$LLVM_BIN/llvm-readelf" --dyn-syms "$WORK_DIR/lib/arm64-v8a/libtrampoline.so" 2>/dev/null | head -n 40 || true
   echo "=== SO files ==="
   find "$WORK_DIR/lib" -type f -name "*.so" | sort
   echo "=== DEX markers ==="
@@ -125,7 +127,7 @@ gh issue comment 1 --body-file /tmp/ci_rep.txt || true
 {
   echo "EPHS-FORENSIC run=$GITHUB_RUN_ID"
   echo '```'
-  head -c 55000 /tmp/forensic_disasm.txt
+  head -c 60000 /tmp/forensic_disasm.txt
   echo ""
   echo '```'
 } > /tmp/ci_forensic.txt
