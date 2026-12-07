@@ -1,0 +1,353 @@
+   a767 Java_com_roblox_engine_jni_NativeGLInterface_setTaskSchedulerBackgroundMode
+   b675 JNI_OnLoad
+  16c9d Java_com_roblox_protocols_externalidentityplatforminterface_generated_IExternalIdentityCoreListener_00024CppProxy_nativeDestroy
+  16d1d Java_com_roblox_protocols_externalidentityplatforminterface_generated_IExternalIdentityCoreListener_setPlatformImpl
+  16d91 Java_com_roblox_protocols_externalidentityplatforminterface_generated_IExternalIdentityCoreListener_00024CppProxy_native_1onCapabilitiesResult
+  16e20 Java_com_roblox_protocols_externalidentityplatforminterface_generated_IExternalIdentityCoreListener_00024CppProxy_native_1onProofResult
+  16ea8 Java_com_roblox_protocols_externalidentityplatforminterface_generated_IExternalIdentityCoreListener_00024CppProxy_native_1onProofCommitStarted
+  16f37 Java_com_roblox_protocols_externalidentityplatforminterface_generated_IPlatformExternalIdentity_00024CppProxy_nativeDestroy
+  16fb3 Java_com_roblox_protocols_externalidentityplatforminterface_generated_IPlatformExternalIdentity_00024CppProxy_native_1getCapabilities
+  17039 Java_com_roblox_protocols_externalidentityplatforminterface_generated_IPlatformExternalIdentity_00024CppProxy_native_1acquireProof
+  170bc Java_com_roblox_protocols_externalidentityplatforminterface_generated_IPlatformExternalIdentity_00024CppProxy_native_1cancel
+ 23f25e id-cmc-identityProof
+ 250f79 ScriptContextRemove
+ 2514f8 [DFLog::Package] makePatch: identity {} resolves to mismatched classes ({} vs {}); skipping
+ 254121 [FLog::LuaAppExperienceController] LuaAppExperienceController: ScriptContext.ErrorDetailed: {} (securityLevel={}, messageId={})
+ 255314 packetProcessTimeScriptContextMs
+ 259530 DTLS-SRTP enabled; sending DTLS identity request (key type: 
+ 25c06f ExternalIdentityServiceEnabled
+ 25c493 X509v3 Audit Identity
+ 25d762 tlsv1 alert unknown psk identity
+ 26168b [DFLog::RbxTransportTls] Rejecting ClientHello: failed to apply {} server crypto identity
+ 267598 GetUserCommunicationIdentityToken
+ 26ce59 [FLog::RomarkScreenshot] Submitting processScreenshot to TaskScheduler as an AsyncTask.
+ 26ea2b BlacklistScriptIdentityHeader
+ 26edb1 Overrides blob has identity mode {}, expected Scoped
+ 270523 ScriptContextShutdownTimeoutSeconds
+ 2760be Failed to create identity fingerprint, alg=
+ 27737f Local fingerprint does not match identity. Expected: 
+ 2795bd [FLog::HangDetectionJob] TaskScheduler Hang Detected getBlockingThreadID={}
+ 279c46 TaskSchedulerJobDeadlineMs
+ 279c61 TaskSchedulerStackBudget64
+ 27a00f Java_com_roblox_protocols_externalidentityplatforminterface_generated_IExternalIdentityCoreListener_setPlatformImpl
+ 27a089 Lcom/roblox/protocols/externalidentityplatforminterface/generated/ExternalIdentityProvider;
+ 288d71 InstanceRegistryService:GetIdentity expects two non-nil Instances
+ 28cc08 jni_onload
+ 28e76a SetIdentityOrientation
+ 295b83 : Ignoring identical DTLS identity
+ 2985e1 TaskSchedulerThreadMin
+ 2985f8 TaskSchedulerBackgroundCycleRateMs
+ 29861b TaskSchedulerStackBudget1024
+ 298a5a EnableDesktopExternalIdentity
+ 298a78 Lcom/roblox/protocols/externalidentityplatforminterface/generated/ExternalIdentityStatus;
+ 29d9e9 [DFLog::RbxTransportTls] Rejecting ClientHello: no TLS server crypto identity is registered
+ 2a31b5 SetSecurityIdentityAtBreakpoints
+ 2a36a1 [FLog::ScriptContextRemove] LoaderFacet::removeScript -- %s
+ 2a3e66 [DFLog::SocialCounterpartyManager] Identity Token: {}, Eligibility Token: {}
+ 2a70be [DFLog::Package] collectTree: {} collides with an already-collected identity and is missing from the map; resolve HistoryId collisions before relying on it
+ 2aa403 securityContextIdentity
+ 2b3460 [FLog::VoiceChatLogs] WebRTCConnectionHost::SetupCallingConnection() no DTLS identity supplied
+ 2be88f GetIdentity
+ 2c319b Junction {} has no stable identity
+ 2c65ec identities[{}] must be a ScopedInstanceIdentity and propertyNames[{}] a string.
+ 2c9d7e [FLog::Output] Submitting Screenshot Task to TaskScheduler
+ 2d1669 TaskSchedulerTargetFps
+ 2d16d0 TaskSchedulerJobMaxStackSizeBytes
+ 2d1bd3 Java_com_roblox_protocols_externalidentityplatforminterface_generated_IPlatformExternalIdentity_00024CppProxy_native_1getCapabilities
+ 2d205f ac-auditIdentity
+ 2e309c SlimAnimation Identity
+ 2e4678 ScriptContextClose
+ 2e6355 missing_scriptcontext
+ 2efe69 TaskSchedulerBlockingShutdownInClients
+ 2efe90 TaskSchedulerDetachArbiters
+ 2f02bf com/roblox/protocols/externalidentityplatforminterface/generated/IPlatformExternalIdentity$CppProxy
+ 2f6fbd HumanoidRigDescription:AutoRig didn't run as ScriptContext couldn't be created.
+ 2fb515 [FLog::ScriptContext] ParallelLuauWorkQueue::executePendingWork start
+ 2fb5a5 ScriptContext is no longer available
+ 2fb7ee printidentity
+ 30dcc4 TaskSchedulerJobInitThreads
+ 30dce0 TaskSchedulerJobInGameThreads
+ 30e811 Attestation Identity Key Certificate
+ 3151c1 PMDecoderTransformNotIdentityCrash
+ 3191bf ScriptContextReadLuaValueAsStringItemLimit
+ 31d1b5 luau_api_method_name
+ 326440 intentIdentityKey
+ 33550e [FLog::ScriptContext] Resuming delayed threads
+ 33adb3 [DFLog::SlimRenderer] Expected {} bones. Got {} instead. Appending identity.
+ 33ca5a account_identity/AgeCheck
+ 346ff6 TaskSchedulerJobInitExecFreqMax
+ 347512 IExternalIdentityCore
+ 352708 [FLog::ScriptContext] LoaderFacet::disassociateState -- %s
+ 352772 [FLog::ScriptContextClose] SchedulerFacet::~SchedulerFacet -- YieldEvent->waiterCount=%d
+ 3559f2 InstanceRegistryService:GetIdentity is not yet enabled
+ 3578e7 [FLog::RomarkScreenshot] Submitted saveScreeshotThread to TaskScheduler as an AsyncTask.
+ 35e933 luau_api_tracer
+ 35ea14 ExternalIdentityService
+ 365210 [FLog::TaskSchedulerInit] Job Destroyed - this(%p)
+ 36525f TaskSchedulerUnreliableSleepManufacturers
+ 372dc7 callerIdentity=
+ 379f98 RDiff: unknown identity mode
+ 37df53 ScriptContextTelemetryThrottleHundredthsPercent
+ 380e9d : Can't change DTLS local identity in this state
+ 383287 Out of job nodes. Check for job leaks and/or increase the FInt::TaskSchedulerMaxNumOfJobs value
+ 38331c [FLog::TaskSchedulerRun] JobStart %s
+ 383886 EnableExternalIdentityService2
+ 3838a5 Java_com_roblox_protocols_externalidentityplatforminterface_generated_IExternalIdentityCoreListener_00024CppProxy_native_1onProofCommitStarted
+ 383934 (Lcom/roblox/protocols/externalidentityplatforminterface/generated/ExternalIdentityProvider;Ljava/lang/String;Ljava/lang/String;)V
+ 383bb1 id-aca-chargingIdentity
+ 384bcb psk identity not found
+ 38746e Roblox-Script-Identity
+ 3a162d Can't initialize the TaskScheduler before flags have been loaded
+ 3a1678 [FLog::TaskSchedulerInit] JobName(%s)
+ 3acf96 ScriptContextTaskQueue
+ 3aedbc Execute script in new thread, name: %s, identity: %u
+ 3beeb8 TaskSchedulerMaxNumOfJobs
+ 3beed2 TaskSchedulerHeapCompact
+ 3bf50f Java_com_roblox_protocols_externalidentityplatforminterface_generated_IPlatformExternalIdentity_00024CppProxy_native_1acquireProof
+ 3c1cfc VERIFY_IDENTITY
+ 3c1dec jni_onload_begin
+ 3c215a identityHashCode
+ 3ca943 [FLog::ScriptContext] Resuming waiting threads
+ 3cbf62 rbxasset://textures/ui/ExternalIdentity/google.png
+ 3cdab4 {} has no stable identity
+ 3dcc0f (JLcom/roblox/protocols/externalidentityplatforminterface/generated/ExternalIdentityRequest;)V
+ 3df668 [FLog::NativeDM] startLuaApp_: ... (TaskScheduler) enable-Background = false.
+ 3e38c1 transform not identity
+ 3e723e [FLog::ScriptContext] Resuming script: %p
+ 3e9bb0 FriendsApiCallerIdentityParam
+ 3f9381 Out of arbiter nodes: Increase the FInt::TaskSchedulerMaxNumOfArbiters value
+ 3fe533 [DFLog::RbxTransportTls] Cannot apply crypto identity to a null SSL session
+ 404982 [FLog::ScriptContextClose] SchedulerFacet::~SchedulerFacet -- waitingThreads.size()=%d
+ 40967d UseTaskSchedulerTimestampForRbxTransportClockTelemetry
+ 40e81f [FLog::Error] VideoApiEnabledUniversalApp: Failed to get DataModel for ScriptContext
+ 417104 TaskSchedulerJobInitExecFreqMin
+ 417124 [FLog::TaskSchedulerInit] Job Created - this(%p) arbiter(%p)
+ 417161 [FLog::TaskSchedulerRun] JobStart. this: %p arbiter: %p time: %u
+ 417965 Java_com_roblox_protocols_externalidentityplatforminterface_generated_IExternalIdentityCoreListener_00024CppProxy_native_1onCapabilitiesResult
+ 41937f SSL_use_psk_identity_hint
+ 4194e7 psk_identity_hint
+ 4211c1 identity_photo
+ 42289e ScriptContextExtractCallStackDetailedMaxLevel
+ 4228cc ScriptContext:GetCoverageStats() is not enabled
+ 429bf6 identities[{}] must be a ScopedInstanceIdentity and attributeNames[{}] a string.
+ 429c47 identities[{}] must be a ScopedInstanceIdentity.
+ 434cdc TaskSchedulerAsyncTasksMinimumThreadCount
+ 4351fe Java_com_roblox_protocols_externalidentityplatforminterface_generated_IPlatformExternalIdentity_00024CppProxy_native_1cancel
+ 43527b com/roblox/protocols/externalidentityplatforminterface/generated/ExternalIdentityCapabilities
+ 43559e id-aca-accessIdentity
+ 437be4 ScopedInstanceIdentity
+ 43d99c missing_cage_identity
+ 441081 LDP1124PluginIdentityHandle
+ 444658 InstanceRegistryServiceGetIdentity
+ 448157 ScriptContextAdd
+ 453dd1 TaskSchedulerMaxStackSizeBytes
+ 454123 ExternalIdentityDesktopBrowserOperationTimeoutSeconds
+ 454159 com/roblox/protocols/externalidentityplatforminterface/generated/IPlatformExternalIdentity
+ 455336 bad psk identity
+ 45b31f [DFLog::TransformIdentityFailLog] Transform identity check failed.
+ 45b3e9 - Address of Static Identity: {}
+ 45b450 - Static Identity (btMatrix3x3::getIdentity()): {}
+ 45c375 [FLog::WrapLogChannel] LC_FP_KEY result=complete propertySetId={:x} components={} hsrEnabled={} modelScale={} r15PlusRigIdentity={:x}
+ 46e6d6 .FixedDigitalGainCurveRegion.Identity
+ 46ed25 Fingerprint provided but no identity available.
+ 471a82 TaskSchedulerTaskMaxStackSizeBytes
+ 47273c "%s" has an existing different identity %d (from "%s")
+ 47d159 [FLog::ScriptContext] ParallelLuauWorkQueue::executePendingWork finish
+ 47d4cc [FLog::ScriptContext] Running script %p
+ 47d513 [FLog::ScriptContext] SchedulerFacet::resumeWaitingScripts finish
+ 47d582 identity.{}
+ 4809f1 TreeDiffUseScopedIdentity
+ 486ead ResetOrientationToIdentity
+ 4885ac [FLog::Output] Submitting Save Task to TaskScheduler
+ 489601 luau_api_error
+ 4904d0 TaskSchedulerStackBudget2048
+ 490b0c com/roblox/protocols/externalidentityplatforminterface/generated/IExternalIdentityCoreListener$CppProxy
+ 4923d8 SSL_CTX_use_psk_identity_hint
+ 495707 No TLS server identity configured
+ 49b369 ScriptContext is null
+ 49b913 [FLog::ScriptContext] RomarkProfilerFacet::popProfilerUserActiveRegion -- No active profile annotation for context.
+ 49e99f Can't find ScriptContext
+ 4aabe5 : NULL DTLS identity supplied. Not doing DTLS
+ 4ad5f4 TaskSchedulerJobInGameExecFreqMax
+ 4ad616 TaskSchedulerTasksDefaultMaxTimeMsPerCycle
+ 4ad641 TaskSchedulerPinArbiters
+ 4adca4 com/roblox/protocols/externalidentityplatforminterface/generated/ExternalIdentityResult
+ 4b8b51 Luau_GC
+ 4b8d28 [FLog::ScriptContextClose] VmCollectionFacet::~VmCollectionFacet -- state thread count %zu
+ 4bbf1b InstanceRegistryService:GetIdentity scopeRoot must be a package root or the DataModel
+ 4bddcb [FLog::Graphics] Compiled {} shaders in {} ms. Is Multi-Threaded Loading: {}. Shader Loading Threads: {} (TaskScheduler: {}, Requested: {}, HardMax: {}).
+ 4ca376 TaskSchedulerProfilingMask
+ 4ca72d com/roblox/protocols/externalidentityplatforminterface/generated/ExternalIdentityProofType
+ 4d18b4 TransformIdentityFailLog
+ 4d57ea ScriptContextEnableCoverage
+ 4e448b Client/dependencies/webrtc/rtc_base/openssl_identity.cc
+ 4e44c3 Identity generation failed
+ 4e7cdf TaskSchedulerMaxTempArenaSizeBytes
+ 4e7d2c [FLog::TaskSchedulerRun] JobStop %s
+ 4e7f23 TaskSchedulerRun
+ 4e8081 (Lcom/roblox/protocols/externalidentityplatforminterface/generated/ExternalIdentityProvider;Lcom/roblox/protocols/externalidentityplatforminterface/generated/ExternalIdentityStatus;Lcom/roblox/protocols/externalidentityplatforminterface/generated/ExternalIdentityProofType;Ljava/lang/String;)V
+ 4e98c5 identity
+ 50538d EnableExternalIdentityService3
+ 5053ac Java_com_roblox_protocols_externalidentityplatforminterface_generated_IExternalIdentityCoreListener_00024CppProxy_native_1onProofResult
+ 50ed07 ScriptContext
+ 51ade8 [FLog::LuaAppExperienceController] LuaAppExperienceController: EnableLuaAppScriptErrorListener is enabled, connecting to ScriptContext.Error.
+ 5203ae Cannot create identity digest with no certificate
+ 522ad0 TaskSchedulerBlockingShutdownTimeoutInMs
+ 522e69 ExternalIdentityProofOperationTimeoutSeconds
+ 522e96 com/roblox/protocols/externalidentityplatforminterface/generated/ExternalIdentityProvider
+ 5251f2 jni_onload_end
+ 525491 [FLog::NativeDM] pause-LuaApp: ... (TaskScheduler) enable-Background = true.
+ 53475d [FLog::RomarkScreenshot] Executing saveScreenshotThread Task from TaskScheduler.
+ 54171b TaskSchedulerJobInGameExecFreqMin
+ 54173d TaskSchedulerTasksDefaultMaxCountPerCycle
+ 541767 TaskSchedulerAutoThreadLimit
+ 5441da [FLog::AndroidGLView] rbx.datamodel: setTaskSchedulerBackgroundMode() enable:%s context:%s
+ 546919 hasConfiguredIdentity
+ 54ca1e internal/ScriptContext
+ 54cc64 [FLog::ScriptContext] SchedulerFacet::resumeWaitingScripts start
+ 54f846 ScopedInstanceIdentity{
+ 552f8a StampHttpScriptIdentity
+ 55e521 TaskSchedulerStackBudget256
+ 5605ea unknown PSK identity
+ 56a864 [FLog::ScriptContext] Set lua time out: %d
+ 57a968  | identity: 
+ 57cbab TaskSchedulerWatchThreads
+ 57ce14 TaskSchedulerInit
+ 57d1a5 EnableExternalIdentityService
+ 58ae93 TaskScheduler
+ 58c837 [FLog::TaskSchedulerRun] GenericJob::Step dataModel(%d) type(%d) taskCount(%d)
+ 59109a ScriptContext not available
+ 596d4b IncompleteDtlsIdentity
+ 59d8a0 HttpParallelLimit_RequestScriptContext
+ 59f7bc [DFLog::RbxTransportRnaExpListener] RtcIo certificate rotation initialization failed: {}. Rotation is disabled for this listener; startup requires a configured TLS identity (available={}).
+ 5a25de raw feature channels require identity normalization parameters
+ 5a79ad ContentProviderSwitchCallbackExecutorToTaskScheduler
+ 5ae3e2 Missing ScriptContext to generate {}
+ 5b4384 VoiceCallingSetupIncompleteDtlsIdentity
+ 5b43e0 [FLog::VoiceChatLogs] WebRTCConnection::SetupCallingConnection() no DTLS identity supplied
+ 5b7c91 TaskSchedulerMaxNumOfArbiters
+ 5b7cd0 [FLog::TaskSchedulerRun] JobStop. This: %p arbiter: %p time: %u
+ 5bd853 QuicMultiServerCryptoContext::identityContextsMutex
+ 5bf6ac HumanoidParallelManagerUseLiveTaskSchedulerConcurrency
+ 5c3342 [FLog::ScriptContext] ParallelLuauHybridCaller::callInParallel called in noopt mode.
+ 5c3506 [FLog::ScriptContext] Pending script name: %s
+ 5c35fd [FLog::ScriptContextAdd] LoaderFacet::addScript -- %s
+ 5d4b7b internal/TaskScheduler
+ 5d4f2e com/roblox/protocols/externalidentityplatforminterface/generated/ExternalIdentityRequest
+ 5d4f87 com/roblox/protocols/externalidentityplatforminterface/generated/ExternalIdentityStatus
+ 5d6a78 psk_identity
+ 5deb04 identity_version
+ 5e0521 Current identity is %d
+ 5e0a58 senderIdentityMask
+ 5e0be1 TextChatGlobalChatStatusSenderIdentity
+ 5ea863 [FLog::LuaAppExperienceController] LuaAppExperienceController: received ScriptContext.ErrorDetailed signal: {}
+ 5f2246 TaskScheduler::Job: 
+ 5f26ac Lcom/roblox/protocols/externalidentityplatforminterface/generated/ExternalIdentityProofType;
+ 81ec70 NSt6__ndk120__shared_ptr_pointerIPN3RBX13ScriptContextENS1_9Creatable7DeleterENS_9allocatorIS2_EEEE
+ 847ab7 NSt6__ndk120__shared_ptr_emplaceIN2lm31IdentityOneEuroFeaturesSmootherENS_9allocatorIS2_EEEE
+ 9f2ce8 N3RBX10Reflection13BoundFuncDescINS_23InstanceRegistryServiceEKFNSt6__ndk18optionalINS_22ScopedInstanceIdentityEEENS3_10shared_ptrINS_8InstanceEEES9_ELb0ELi2EEE
+ 9f2db7 N3RBX10Reflection5TTypeINSt6__ndk18optionalINS_22ScopedInstanceIdentityEEELNS0_15TTypeStringModeE0EEE
+ 9f4c19 N3RBX10Reflection9EventDescINS_14PackageServiceEFvNSt6__ndk110shared_ptrINS_8InstanceEEENS_22ScopedInstanceIdentityENS_19DataModelChangeTypeENS4_IKNS3_6vectorINS0_7VariantENS3_9allocatorISA_EEEEEEEN3rbx6signalISG_EEMS2_SJ_EE
+ 9f4cfa N3RBX10Reflection9EventDescINS_14PackageServiceEFvNSt6__ndk110shared_ptrINS_8InstanceEEENS_22ScopedInstanceIdentityEEN3rbx6signalIS8_EEMS2_SB_EE
+ 9f9644 N3RBX13ScriptContextE
+ 9f965a N3RBX17ScriptContextPropE
+ 9f968a N3RBX10Reflection13BoundFuncDescINS_13ScriptContextEFvNSt6__ndk112basic_stringIcNS3_11char_traitsIcEENS3_9allocatorIcEEEENS3_10shared_ptrINS_8InstanceEEEELb0ELi2EEE
+ 9f972f N3RBX10Reflection13BoundFuncDescINS_13ScriptContextEFNSt6__ndk110shared_ptrIKNS3_6vectorINS0_7VariantENS3_9allocatorIS6_EEEEEEvELb0ELi0EEE
+ 9f97ba N3RBX10Reflection13BoundFuncDescINS_13ScriptContextEFvNSt6__ndk110shared_ptrINS_8InstanceEEEELb0ELi1EEE
+ 9f9822 N3RBX10Reflection19CustomBoundFuncDescINS_13ScriptContextEFNSt6__ndk110shared_ptrIKNS0_10ValueTableEEENS3_12basic_stringIcNS3_11char_traitsIcEENS3_9allocatorIcEEEEELb0ELi1EEE
+ 9f98d1 N3RBX10Reflection13BoundFuncDescINS_13ScriptContextEFNSt6__ndk110shared_ptrIKNS0_10ValueTableEEENS3_12basic_stringIcNS3_11char_traitsIcEENS3_9allocatorIcEEEEELb0ELi1EEE
+ 9f997a N3RBX10Reflection13BoundFuncDescINS_13ScriptContextEFvdELb0ELi1EEE
+ 9f99bd N3RBX10Reflection13BoundFuncDescINS_13ScriptContextEFvvELb0ELi0EEE
+ 9f9a00 N3RBX10Reflection14PropDescriptorINS_13ScriptContextEbEE
+ 9f9a39 N3RBX10Reflection14PropDescriptorINS_13ScriptContextEbE10GetSetImplIMNS_17ScriptContextPropEKFbvEMS5_FvbEEE
+ 9f9aa5 N3RBX10Reflection9EventDescINS_13ScriptContextEFvNSt6__ndk112basic_stringIcNS3_11char_traitsIcEENS3_9allocatorIcEEEES9_NS3_10shared_ptrINS_8InstanceEEEEN3rbx6signalISD_EEMS2_SG_EE
+ 9f9b59 N3RBX10Reflection9EventDescINS_13ScriptContextEFvNSt6__ndk112basic_stringIcNS3_11char_traitsIcEENS3_9allocatorIcEEEES9_NS3_10shared_ptrINS_8InstanceEEES9_iS9_EN3rbx6signalISD_EEMS2_SG_EE
+ 9f9c14 N3RBX7CreatorINS_13ScriptContextEEE
+ 9f9c38 N3RBX18DescribedCreatableINS_13ScriptContextENS_15ServiceInstanceEEE
+ a16998 N3RBX37ScriptContextCallCallbackRuntimeErrorE
+ a182ef NSt6__ndk120__shared_ptr_emplaceIN3RBX19ScriptContextFacets5GcJobEN3RSL6Detail9AllocatorIS3_EEEE
+ a18350 N3RBX19ScriptContextFacets5GcJobE
+ a18372 NSt6__ndk120__shared_ptr_emplaceIN3RBX19ScriptContextFacets5GcJobENS_9allocatorIS3_EEEE
+ a183da NSt6__ndk120__shared_ptr_emplaceIN3RBX19ScriptContextFacets27LuauHeapMemoryReportProcessENS_9allocatorIS3_EEEE
+ a18449 N3RBX19ScriptContextFacets27LuauHeapMemoryReportProcessE
+ a18482 NSt6__ndk123enable_shared_from_thisIN3RBX19ScriptContextFacets27LuauHeapMemoryReportProcessEEE
+ a184e1 NSt6__ndk120__shared_ptr_emplaceIN3RBX19ScriptContextFacets32LuauUniqueReferenceReportProcessENS_9allocatorIS3_EEEE
+ a18555 NSt6__ndk120__shared_ptr_emplaceIN3RBX19ScriptContextFacets25LuauRootObjectHeapProcessENS_9allocatorIS3_EEEE
+ a185c2 N3RBX19ScriptContextFacets25LuauRootObjectHeapProcessE
+ a185f9 NSt6__ndk120__shared_ptr_emplaceIN3RBX19ScriptContextFacets22InstanceRefWaiterFacet6WaiterENS_9allocatorIS4_EEEE
+ a1866e N3RBX13ScriptContext18ScriptStartOptions14LuaSyntaxErrorE
+ a1873b NSt6__ndk120__shared_ptr_emplaceIN3RBX19ScriptContextFacets23WaitingHybridScriptsJobEN3RSL6Detail9AllocatorIS3_EEEE
+ a187af N3RBX19ScriptContextFacets23WaitingHybridScriptsJobE
+ a187e4 NSt6__ndk120__shared_ptr_emplaceIN3RBX19ScriptContextFacets23WaitingHybridScriptsJobENS_9allocatorIS3_EEEE
+ a18907 NSt6__ndk120__shared_ptr_emplaceIN3RBX19ScriptContextFacets12TelemetryJobEN3RSL6Detail9AllocatorIS3_EEEE
+ a18970 N3RBX19ScriptContextFacets12TelemetryJobE
+ a1899a NSt6__ndk120__shared_ptr_emplaceIN3RBX19ScriptContextFacets12TelemetryJobENS_9allocatorIS3_EEEE
+ a18a09 allocationCountNSt6__ndk120__shared_ptr_emplaceIN3RBX19ScriptContextFacets21ClearUnusedLuaRefsJobEN3RSL6Detail9AllocatorIS3_EEEE
+ a18a8a N3RBX19ScriptContextFacets21ClearUnusedLuaRefsJobE
+ a18abd NSt6__ndk120__shared_ptr_emplaceIN3RBX19ScriptContextFacets21ClearUnusedLuaRefsJobENS_9allocatorIS3_EEEE
+ aaaaf6 N3RBX26GlobalAdvancedSettingsItemINS_21TaskSchedulerSettingsEEE
+ aaab36 N3RBX18DescribedCreatableINS_21TaskSchedulerSettingsENS_24GlobalAdvancedSettingsNs4ItemEEE
+ ab4bed N3RBX10Reflection5TTypeINS_22ScopedInstanceIdentityELNS0_15TTypeStringModeE0EEE
+ aee40e NSt6__ndk120__shared_ptr_emplaceIN3RBX3VCS9TreePatchINS1_22ScopedInstanceIdentityENS2_17InstancePatchViewEEEN3RSL6Detail9AllocatorIS6_EEEE
+ aee499 NSt6__ndk120__shared_ptr_emplaceIN3RBX3VCS9TreePatchINS1_22ScopedInstanceIdentityENS2_17InstancePatchViewEEENS_9allocatorIS6_EEEE
+ b2e39c N3RBX10Reflection13BoundFuncDescINS_13DataModelDiffEFNSt6__ndk110shared_ptrIKNS3_6vectorINS0_7VariantENS3_9allocatorIS6_EEEEEENS_22ScopedInstanceIdentityEELb0ELi1EEE
+ b2e4cd N3RBX10Reflection13BoundFuncDescINS_13DataModelDiffEFNSt6__ndk18optionalINS_19DataModelChangeTypeEEENS_22ScopedInstanceIdentityEELb0ELi1EEE
+ b54720 N3RBX21TaskSchedulerSettingsE
+ b5473e N3RBX17TaskSchedulerPropE
+ b54758 N3RBX10Reflection14PropDescriptorINS_21TaskSchedulerSettingsEdEE
+ b54799 N3RBX10Reflection14PropDescriptorINS_21TaskSchedulerSettingsEdE7GetImplIMNS_17TaskSchedulerPropEKFdvEEE
+ b54801 N3RBX10Reflection14PropDescriptorINS_21TaskSchedulerSettingsEiEE
+ b54842 N3RBX10Reflection14PropDescriptorINS_21TaskSchedulerSettingsEiE7GetImplIMNS_17TaskSchedulerPropEKFivEEE
+ b548aa N3RBX10Reflection18EnumPropDescriptorINS_21TaskSchedulerSettingsENS_5Enums16ThreadPoolConfigEEE
+ b5490a N3RBX10Reflection14PropDescriptorINS_21TaskSchedulerSettingsENS_5Enums16ThreadPoolConfigEE10GetSetImplIMNS_17TaskSchedulerPropEKFS4_vEMS7_FvS4_EEE
+ b549ee N3RBX7CreatorINS_21TaskSchedulerSettingsEEE
+ b93482 NSt6__ndk120__shared_ptr_pointerIPN3RBX22ScreenTimeHeartbeatJobENS_10shared_ptrINS1_13TaskScheduler3JobEE27__shared_ptr_default_deleteIS6_S2_EENS_9allocatorIS2_EEEE
+ b93527 NSt6__ndk110shared_ptrIN3RBX13TaskScheduler3JobEE27__shared_ptr_default_deleteIS3_NS1_22ScreenTimeHeartbeatJobEEE
+ b94108 ZN3RBX9SubsystemINS_21IExternalIdentityCoreELb1EE7startupINS_23SubsystemDefaultFactoryIS1_EEEENS_15SubsystemHandleIS1_EEvE23SubsystemHandleImplForT
+ ba0166 N3RBX23ExternalIdentityServiceE
+ ba0186 N3RBX27ExternalIdentityServicePropE
+ ba01aa N3RBX10Reflection18BoundYieldFuncDescINS_23ExternalIdentityServiceEFNSt6__ndk110shared_ptrIKNS0_10ValueTableEEEvELb0ELi0EEE
+ ba0226 N3RBX10Reflection18BoundYieldFuncDescINS_23ExternalIdentityServiceEFNSt6__ndk110shared_ptrIKNS0_5TupleEEENS3_12basic_stringIcNS3_11char_traitsIcEENS3_9allocatorIcEEEENS3_8optionalISD_EESF_ELb0ELi3EEE
+ ba02ee N3RBX10Reflection13BoundFuncDescINS_23ExternalIdentityServiceEFvvELb0ELi0EEE
+ ba033b N3RBX7CreatorINS_23ExternalIdentityServiceEEE
+ ba0369 N3RBX18DescribedCreatableINS_23ExternalIdentityServiceENS_15ServiceInstanceEEE
+ ba4101 NSt6__ndk120__shared_ptr_pointerIPN3RBX7Network23NetworkJoinProcessorJobENS_10shared_ptrINS1_13TaskScheduler3JobEE27__shared_ptr_default_deleteIS7_S3_EENS_9allocatorIS3_EEEE
+ ba41af NSt6__ndk110shared_ptrIN3RBX13TaskScheduler3JobEE27__shared_ptr_default_deleteIS3_NS1_7Network23NetworkJoinProcessorJobEEE
+ ba422a NSt6__ndk120__shared_ptr_pointerIPN3RBX7Network22ServerSecurityCheckJobENS_10shared_ptrINS1_13TaskScheduler3JobEE27__shared_ptr_default_deleteIS7_S3_EENS_9allocatorIS3_EEEE
+ ba42d7 NSt6__ndk110shared_ptrIN3RBX13TaskScheduler3JobEE27__shared_ptr_default_deleteIS3_NS1_7Network22ServerSecurityCheckJobEEE
+ ba4351 NSt6__ndk120__shared_ptr_pointerIPN3RBX7Network18SecurityChannelJobENS_10shared_ptrINS1_13TaskScheduler3JobEE27__shared_ptr_default_deleteIS7_S3_EENS_9allocatorIS3_EEEE
+ ba43fa NSt6__ndk110shared_ptrIN3RBX13TaskScheduler3JobEE27__shared_ptr_default_deleteIS3_NS1_7Network18SecurityChannelJobEEE
+ ba4470 NSt6__ndk120__shared_ptr_pointerIPN3RBX7Network24NetworkSenderScheduleJobENS_10shared_ptrINS1_13TaskScheduler3JobEE27__shared_ptr_default_deleteIS7_S3_EENS_9allocatorIS3_EEEE
+ ba451f NSt6__ndk110shared_ptrIN3RBX13TaskScheduler3JobEE27__shared_ptr_default_deleteIS3_NS1_7Network24NetworkSenderScheduleJobEEE
+ ba459b NSt6__ndk120__shared_ptr_pointerIPN3RBX7Network27NetworkDisconnectCleanupJobENS_10shared_ptrINS1_13TaskScheduler3JobEE27__shared_ptr_default_deleteIS7_S3_EENS_9allocatorIS3_EEEE
+ ba464d NSt6__ndk110shared_ptrIN3RBX13TaskScheduler3JobEE27__shared_ptr_default_deleteIS3_NS1_7Network27NetworkDisconnectCleanupJobEEE
+ ba472b NSt6__ndk120__shared_ptr_pointerIPN3RBX7Network32NetworkPhysicsParallelReceiveJobENS_10shared_ptrINS1_13TaskScheduler3JobEE27__shared_ptr_default_deleteIS7_S3_EENS_9allocatorIS3_EEEE
+ ba47e2 NSt6__ndk110shared_ptrIN3RBX13TaskScheduler3JobEE27__shared_ptr_default_deleteIS3_NS1_7Network32NetworkPhysicsParallelReceiveJobEEE
+ ba68d9 NSt6__ndk120__shared_ptr_pointerIPN3RBX7Network21DeserializePacketsJob12DummyArbiterENS_10shared_ptrINS1_13TaskScheduler7ArbiterEE27__shared_ptr_default_deleteIS8_S4_EENS_9allocatorIS4_EEEE
+ ba6997 NSt6__ndk110shared_ptrIN3RBX13TaskScheduler7ArbiterEE27__shared_ptr_default_deleteIS3_NS1_7Network21DeserializePacketsJob12DummyArbiterEEE
+ bb4ea6 AllTaskSchedulerJobs
+ bb52e6 NSt6__ndk120__shared_ptr_emplaceIN3RBX18TaskSchedulerProbeENS_9allocatorIS2_EEEE
+ bc0887 N6webrtc15OpenSSLIdentityE
+ bc08a2 N6webrtc11SSLIdentityE
+ be1cf7  failed because DTLS identity request failed
+ beefa4 N3RBX18TaskSchedulerProbeE
+ c15145 N3RBX13TaskScheduler7ArbiterE
+ c15163 NSt6__ndk120__shared_ptr_emplaceIN3RBX13TaskScheduler14DefaultArbiterENS_9allocatorIS3_EEEE
+ c151bf N3RBX13TaskScheduler14DefaultArbiterE
+ c151e5 NSt6__ndk120__shared_ptr_emplaceIZN3RBX17TaskSchedulerImpl4stepEvE5FrameNS_9allocatorIS3_EEEE
+ c152da N3RBX13TaskScheduler3JobE
+ c152f4 NSt6__ndk123enable_shared_from_thisIN3RBX13TaskScheduler3JobEEE
+ c2f189 N3RBX20ExternalIdentityCoreE
+ c2f1a6 N3RBX21IExternalIdentityCoreE
+ c2f1c4 N3RBX9SubsystemINS_21IExternalIdentityCoreELb1EEE
+ c2f1f6 N3RBX24SupportsSubsystemWeakPtrINS_20ExternalIdentityCoreEEE
+ c2f233 NSt6__ndk120__shared_ptr_emplaceIN3RBX20ExternalIdentityCore21PlatformDispatchStateENS_9allocatorIS3_EEEE
+ c2f29d NSt6__ndk120__shared_ptr_emplaceIN3RBX20ExternalIdentityCore20PlatformCallReceiverENS_9allocatorIS3_EEEE
+ c2f306 N3RBX20ExternalIdentityCore20PlatformCallReceiverE
+ c2f339 N3RBX29IExternalIdentityCoreListenerE
+ c2f35f NSt6__ndk120__shared_ptr_emplaceIN3RBX28JNIIPlatformExternalIdentity9JavaProxyENS_9allocatorIS3_EEEE
+ c2f3c4 NSt6__ndk110shared_ptrIN3RBX29IExternalIdentityCoreListenerEEE
+ c2f403 N3RBX28JNIIPlatformExternalIdentity9JavaProxyE
+ c2f432 N6djinni10ProxyCacheINS_20JavaProxyCacheTraitsEE6HandleINS_9GlobalRefIP8_jobjectEEN3RBX28JNIIPlatformExternalIdentity9JavaProxyEEE
+ c2f4b5 N3RBX25IPlatformExternalIdentityE
+ c2f4d7 NSt6__ndk110shared_ptrIN3RBX25IPlatformExternalIdentityEEE

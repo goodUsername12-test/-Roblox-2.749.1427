@@ -1,0 +1,111 @@
+ELF Header:
+  Magic:   7f 45 4c 46 02 01 01 00 00 00 00 00 00 00 00 00 
+  Class:                             ELF64
+  Data:                              2's complement, little endian
+  Version:                           1 (current)
+  OS/ABI:                            UNIX - System V
+  ABI Version:                       0
+  Type:                              DYN (Shared object file)
+  Machine:                           AArch64
+  Version:                           0x1
+  Entry point address:               0x0
+  Start of program headers:          64 (bytes into file)
+  Start of section headers:          109899200 (bytes into file)
+  Flags:                             0x0
+  Size of this header:               64 (bytes)
+  Size of program headers:           56 (bytes)
+  Number of program headers:         9
+  Size of section headers:           64 (bytes)
+  Number of section headers:         41
+  Section header string table index: 40
+
+Section Headers:
+  [Nr] Name              Type             Address           Offset
+       Size              EntSize          Flags  Link  Info  Align
+  [ 0]                   NULL             0000000000000000  00000000
+       0000000000000000  0000000000000000           0     0     0
+  [ 1] .note.androi[...] NOTE             0000000000000238  00000238
+       0000000000000098  0000000000000000   A       0     0     4
+  [ 2] .note.crashp[...] NOTE             00000000000002d0  000002d0
+       0000000000000020  0000000000000000   A       0     0     4
+  [ 3] .note.gnu.bu[...] NOTE             00000000000002f0  000002f0
+       0000000000000024  0000000000000000   A       0     0     4
+  [ 4] .dynsym           DYNSYM           0000000000000318  00000318
+       00000000000070f8  0000000000000018   A       9     1     8
+  [ 5] .gnu.version      VERSYM           0000000000007410  00007410
+       000000000000096a  0000000000000002   A       4     0     2
+  [ 6] .gnu.version_d    VERDEF           0000000000007d7c  00007d7c
+       0000000000000038  0000000000000000   A       9     2     4
+  [ 7] .gnu.version_r    VERNEED          0000000000007db4  00007db4
+       0000000000000080  0000000000000000   A       9     3     4
+  [ 8] .gnu.hash         GNU_HASH         0000000000007e38  00007e38
+       000000000000101c  0000000000000000   A       4     0     8
+  [ 9] .dynstr           STRTAB           0000000000008e54  00008e54
+       000000000000eb96  0000000000000000   A       0     0     1
+  [10] .rela.dyn         LOOS+0x2         00000000000179f0  000179f0
+       0000000000223aa4  0000000000000001   A       4     0     8
+  [11] .rela.plt         RELA             000000000023b498  0023b498
+       00000000000033c0  0000000000000018  AI       4    25     8
+  [12] .rodata           PROGBITS         000000000023f000  0023f000
+       00000000009f08ba  0000000000000000 AMSo       0     0     4096
+  [13] .gcc_except_table PROGBITS         0000000000c2f8bc  00c2f8bc
+       00000000002e9814  0000000000000000   A       0     0     4
+  [14] protodesc_cold    PROGBITS         0000000000f190d0  00f190d0
+       000000000001ebac  0000000000000000   A       0     0     4
+  [15] .eh_frame_hdr     PROGBITS         0000000000f37c7c  00f37c7c
+       00000000001a4cd4  0000000000000000   A       0     0     4
+  [16] .eh_frame         PROGBITS         00000000010dc950  010dc950
+       0000000000a9d634  0000000000000000   A       0     0     8
+  [17] .text             PROGBITS         0000000001b7a000  01b7a000
+       0000000004727f14  0000000000000000  AX       0     0     128
+  [18] malloc_hook       PROGBITS         00000000062a1f14  062a1f14
+       0000000000000580  0000000000000000  AX       0     0     2
+  [19] .plt              PROGBITS         00000000062a24a0  062a24a0
+       00000000000022a0  0000000000000000  AX       0     0     16
+  [20] .data.rel.ro      PROGBITS         00000000062a8740  062a4740
+       0000000000540540  0000000000000000  WA       0     0     64
+  [21] .fini_array       FINI_ARRAY       00000000067e8c80  067e4c80
+       0000000000000018  0000000000000000  WA       0     0     8
+  [22] .init_array       INIT_ARRAY       00000000067e8c98  067e4c98
+       00000000000049b8  0000000000000000  WA       0     0     8
+  [23] .dynamic          DYNAMIC          00000000067ed650  067e9650
+       0000000000000230  0000000000000010  WA       9     0     8
+  [24] .got              PROGBITS         00000000067ed880  067e9880
+       000000000000eab8  0000000000000000  WA       0     0     8
+  [25] .got.plt          PROGBITS         00000000067fc338  067f8338
+       0000000000001158  0000000000000000  WA       0     0     8
+  [26] .relro_padding    NOBITS           00000000067fd490  067f9490
+       0000000000000b70  0000000000000000  WA       0     0     1
+  [27] .data             PROGBITS         0000000006801500  067f9500
+       00000000000b4d70  0000000000000000  WA       0     0     128
+  [28] ls_rbx_fflags     PROGBITS         00000000068b6270  068ae270
+       000000000001d3b0  0000000000000000 WAo       0     0     8
+  [29] ls_rbx_fvers      PROGBITS         00000000068d3620  068cb620
+       00000000000014e8  0000000000000000 WAo       0     0     8
+  [30] pb_defaults       PROGBITS         00000000068d4b08  068ccb08
+       0000000000000018  0000000000000000  WA       0     0     8
+  [31] ls_rbx_fstates    PROGBITS         00000000068d4b20  068ccb20
+       0000000000000270  0000000000000000 WAo       0     0     8
+  [32] ls_rbx_dyninit3   PROGBITS         00000000068d4d90  068ccd90
+       0000000000000020  0000000000000000 WAo       0     0     8
+  [33] ls_rbx_cls_meta   PROGBITS         00000000068d4db0  068ccdb0
+       0000000000001a40  0000000000000000 WAo       0     0     8
+  [34] ls_rbx_mem_meta   PROGBITS         00000000068d67f0  068ce7f0
+       0000000000000080  0000000000000000 WAo       0     0     8
+  [35] ls_rbx_dyninit6   PROGBITS         00000000068d6870  068ce870
+       0000000000000010  0000000000000000 WAo       0     0     8
+  [36] ls_rbx_dyninit2   PROGBITS         00000000068d6880  068ce880
+       0000000000000008  0000000000000000 WAo       0     0     8
+  [37] ls_rbx_dyninit5   PROGBITS         00000000068d6888  068ce888
+       0000000000000008  0000000000000000 WAo       0     0     8
+  [38] .bss              NOBITS           00000000068d6900  068ce890
+       0000000000fbfcf0  0000000000000000 WAo       0     0     128
+  [39] .comment          PROGBITS         0000000000000000  068ce890
+       0000000000000346  0000000000000001  MS       0     0     1
+  [40] .shstrtab         STRTAB           0000000000000000  068cebd6
+       00000000000001e7  0000000000000000           0     0     1
+Key to Flags:
+  W (write), A (alloc), X (execute), M (merge), S (strings), I (info),
+  L (link order), O (extra OS processing required), G (group), T (TLS),
+  C (compressed), x (unknown), o (OS specific), E (exclude),
+  D (mbind), p (processor specific)
