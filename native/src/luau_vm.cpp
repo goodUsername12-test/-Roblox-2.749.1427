@@ -54,7 +54,7 @@ std::atomic<bool> g_input_hook_done{false};
 std::atomic<int> g_input_hook_attempts{0};
 std::mutex g_input_hook_mu;
 
-using FnWaitingHybridStep = void (*)(void*, void*);
+using FnWaitingHybridStep = int (*)(void*, void*);
 FnWaitingHybridStep g_orig_waiting_step = nullptr;
 
 // Verified Luau / Roblox C-API function pointers (resolved from mod.base + verified RVA)
@@ -99,7 +99,7 @@ struct LuauApi {
     void* (*lua_newthread)(void* L) = nullptr;
     void* (*get_extraspace)(void* L) = nullptr;
     void* (*get_sec_ctx)(void* L) = nullptr;
-    void* (*script_ctx_open_state)(void* sc, std::uint64_t identity_arg, void** script_ptr) = nullptr;
+    void* (*script_ctx_open_state)(void* sc, const void* identity_arg, const void* script_sp) = nullptr;
 
     bool valid = false;
 
@@ -145,7 +145,8 @@ struct LuauApi {
 };
 
 LuauApi g_lua;
-void* g_registered_vm_state = nullptr;
+std::mutex g_vm_mu;
+std::vector<void*> g_registered_vm_states;
 thread_local bool g_in_executor_call = false;
 
 std::string compile_luau_bytecode(std::string_view src) {
@@ -186,6 +187,8 @@ void elevate_lua_state(void* L, std::uint32_t identity, std::uint64_t caps) noex
             reinterpret_cast<std::uintptr_t>(sec) + config::kSecCtxIdentityOffset) = identity;
         *reinterpret_cast<std::uint64_t*>(
             reinterpret_cast<std::uintptr_t>(sec) + config::kSecCtxCapsOffset) = caps;
+        *reinterpret_cast<std::uintptr_t*>(
+            reinterpret_cast<std::uintptr_t>(sec) + 0x30u) = 0u;
     }
 }
 
@@ -828,6 +831,43 @@ void register_unc_environment(void* L) {
     g_lua.lua_settop(L, top);
 }
 
+int unc_register_entry(void* L) {
+    if (!L || !g_lua.valid) return 0;
+    std::uintptr_t gt_tbl = 0;
+    std::uint8_t prev_ro = 0;
+    g_lua.lua_pushvalue(L, kLuaGlobalsIndex);
+    if (void* tv = g_lua.lua_index2addr(L, -1)) {
+        if (*reinterpret_cast<const int*>(reinterpret_cast<std::uintptr_t>(tv) + 0x0c) == kLuaTTable) {
+            gt_tbl = *reinterpret_cast<const std::uintptr_t*>(tv);
+            if (gt_tbl) {
+                auto* ro_ptr = reinterpret_cast<std::uint8_t*>(gt_tbl + config::kTableReadOnlyOffset);
+                prev_ro = *ro_ptr;
+                *ro_ptr = 0;
+            }
+        }
+    }
+    g_lua.lua_settop(L, -2);
+    register_unc_environment(L);
+    if (gt_tbl) {
+        *reinterpret_cast<std::uint8_t*>(gt_tbl + config::kTableReadOnlyOffset) = prev_ro;
+    }
+    return 0;
+}
+
+bool register_unc_protected(void* L) {
+    if (!L || !g_lua.valid) return false;
+    const int top = g_lua.lua_gettop(L);
+    g_lua.lua_pushcclosurek(L, &unc_register_entry, "ephs.init", 0, nullptr);
+    if (g_lua.lua_pcall(L, 0, 0, 0) != 0) {
+        std::string err = read_lua_str(L, -1);
+        if (g_broker) g_broker->log("WARN", "UNC init skipped: " + err);
+        g_lua.lua_settop(L, top);
+        return false;
+    }
+    g_lua.lua_settop(L, top);
+    return true;
+}
+
 void execute_luau_source(void* L, const std::string& name, const std::string& source) {
     if (!L || !g_lua.valid || source.empty()) return;
 
@@ -840,7 +880,6 @@ void execute_luau_source(void* L, const std::string& name, const std::string& so
 
     const int saved_top = g_lua.lua_gettop(L);
     g_in_executor_call = true;
-    elevate_lua_state(L, kExecutorIdentity, kExecutorCapabilities);
 
     std::string chunk = "@" + name;
     // Prefer Roblox task.spawn(child_thread) with elevated ExtraSpace so async scripts & task.wait() work
@@ -866,6 +905,7 @@ void execute_luau_source(void* L, const std::string& name, const std::string& so
     }
     if (!spawned) {
         g_lua.lua_settop(L, saved_top);
+        elevate_lua_state(L, kExecutorIdentity, kExecutorCapabilities);
         if (g_lua.luau_load_raw(L, chunk.c_str(), bytecode.data(), bytecode.size(), 0) != 0) {
             std::string err = read_lua_str(L, -1);
             if (g_broker) g_broker->log("ERR", "[" + name + "] load: " + err);
@@ -1161,26 +1201,40 @@ EGLBoolean hooked_egl_swap_buffers(EGLDisplay dpy, EGLSurface surf) {
     return g_orig_egl_swap ? g_orig_egl_swap(dpy, surf) : EGL_FALSE;
 }
 
-void hooked_waiting_hybrid_step(void* job, void* stats) {
-    if (g_orig_waiting_step) {
-        g_orig_waiting_step(job, stats);
-    }
-    if (!job || !g_lua.valid || !g_active_engine) return;
+struct alignas(8) RbxIdentityArg {
+    std::uint32_t identity = 2u; // 2 = standard game LocalScript GlobalState slot (0)
+    std::uint32_t reserved = 0u;
+    std::uint64_t ptr0 = 0u;
+    std::uint64_t ptr1 = 0u;
+};
+
+bool is_plausible_ptr(const void* p) noexcept {
+    const auto v = reinterpret_cast<std::uintptr_t>(p);
+    return v >= 0x10000ULL && (v & 0x7ULL) == 0;
+}
+
+int hooked_waiting_hybrid_step(void* job, void* stats) {
+    const int step_ret = g_orig_waiting_step ? g_orig_waiting_step(job, stats) : 1;
+    if (!job || !g_lua.valid || !g_active_engine) return step_ret;
 
     void* sc = *reinterpret_cast<void**>(
         reinterpret_cast<std::uintptr_t>(job) + config::kWaitingHybridJobScriptContextOffset);
-    if (!sc) return;
+    void* sc_ctrl = *reinterpret_cast<void**>(
+        reinterpret_cast<std::uintptr_t>(job) + config::kWaitingHybridJobScriptContextOffset + sizeof(void*));
+    if (!is_plausible_ptr(sc) || !is_plausible_ptr(sc_ctrl)) return step_ret;
 
     const auto shutdown_flag = *reinterpret_cast<const std::int32_t*>(
         reinterpret_cast<std::uintptr_t>(sc) + config::kScriptContextShutdownFlagOffset);
-    if (shutdown_flag >= 3) return;
+    if (shutdown_flag < 0 || shutdown_flag >= 3) return step_ret;
 
-    void* null_script = nullptr;
-    void* L = g_lua.script_ctx_open_state(sc, 0, &null_script);
-    if (!L) return;
+    static constexpr RbxIdentityArg kGameIdentity{2u, 0u, 0u, 0u};
+    static constexpr std::array<void*, 2> kNullScriptSp{nullptr, nullptr};
+    void* L = g_lua.script_ctx_open_state(sc, &kGameIdentity, kNullScriptSp.data());
+    if (!is_plausible_ptr(L)) return step_ret;
 
-    if (!g_lua.get_extraspace(L)) return;
+    if (!is_plausible_ptr(g_lua.get_extraspace(L))) return step_ret;
     g_active_engine->on_luau_thread_tick(L);
+    return step_ret;
 }
 
 void perm_prompt_cb(void*) {
@@ -1215,12 +1269,17 @@ void ExecutorEngine::on_luau_thread_tick(void* lua_state) {
     }
 
 #ifdef __ANDROID__
+    std::lock_guard<std::mutex> vm_lk(g_vm_mu);
     if (g_lua.valid) {
-        if (g_registered_vm_state != lua_state) {
-            elevate_lua_state(lua_state, kExecutorIdentity, kExecutorCapabilities);
-            register_unc_environment(lua_state);
-            g_registered_vm_state = lua_state;
-            broker_.log("INFO", "Registered UNC environment on active Luau VM.");
+        if (std::find(g_registered_vm_states.begin(), g_registered_vm_states.end(), lua_state) ==
+            g_registered_vm_states.end()) {
+            if (register_unc_protected(lua_state)) {
+                if (g_registered_vm_states.size() >= 16) {
+                    g_registered_vm_states.erase(g_registered_vm_states.begin());
+                }
+                g_registered_vm_states.push_back(lua_state);
+                broker_.log("INFO", "Registered UNC environment on active Luau VM.");
+            }
         }
     }
 #endif
@@ -1319,9 +1378,8 @@ bool ExecutorEngine::start() {
         }
     }
 
-    // GATED pending Run #30 forensic verification of StepResult ABI, ScriptContext_openState(x0,x1,x2), and ExtraSpace+0x38
-    constexpr bool kWaitingHybridHookVerified = false;
-    if (kWaitingHybridHookVerified && g_lua.valid && mod.size > config::kVtableWaitingHybridStepSlotRva + sizeof(std::uintptr_t)) {
+    // Verified in Runs #30/#31: StepResult int return (w0=1), RbxIdentityArg + 16-byte shared_ptr args, and readonly-safe lua_pcall init
+    if (g_lua.valid && mod.size > config::kVtableWaitingHybridStepSlotRva + sizeof(std::uintptr_t)) {
         auto* vt_slot = reinterpret_cast<std::uintptr_t*>(mod.base + config::kVtableWaitingHybridStepSlotRva);
         const std::uintptr_t expected = mod.base + config::kFnWaitingHybridStepRva;
         if (*vt_slot == expected) {

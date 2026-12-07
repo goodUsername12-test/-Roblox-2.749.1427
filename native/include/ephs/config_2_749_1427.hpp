@@ -106,7 +106,7 @@ inline constexpr ResolvedRva kFnScriptContextFromState{
     0x02305970, "CI Run #19 llvm-objdump (ExtraSpace+0x18 -> +0x28)", true
 };
 inline constexpr ResolvedRva kFnScriptContextOpenState{
-    0x023035c4, "CI Run #21 & #24 llvm-objdump (checks +0x14e0 < 3, gets GlobalStateSlot, deobfuscates L)", true
+    0x023035c4, "CI Run #30/#31 llvm-objdump (sc, const RbxIdentityArg*, const shared_ptr<Script>* -> L)", true
 };
 inline constexpr ResolvedRva kFnTaskSpawnWrapper{
     0x023aabf8, "CI Run #13 llvm-objdump (task.spawn entry)", true
@@ -126,7 +126,7 @@ inline constexpr ResolvedRva kFnNativePassInputBatch{
 
 // .data.rel.ro vtable slot for WaitingHybridScriptsJob::step (vtable @ 0x64c59c0, slot 9 @ +0x48 = 0x64c5a08 -> 0x02426768)
 inline constexpr std::uintptr_t kVtableWaitingHybridStepSlotRva = 0x064c5a08;
-inline constexpr std::uintptr_t kFnWaitingHybridStepRva = 0x02426768;
+inline constexpr std::uintptr_t kFnWaitingHybridStepRva = 0x02426768; // Run #31 verified: returns int StepResult (w0=1), sc=*(job+0x1b0), ctrl=*(job+0x1b8)
 inline constexpr std::uintptr_t kWaitingHybridJobScriptContextOffset = 0x1b0;
 inline constexpr std::uintptr_t kScriptContextShutdownFlagOffset = 0x14e0;
 
