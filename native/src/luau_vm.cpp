@@ -1325,6 +1325,8 @@ pcall(function()
 end)
 )EPHS_BOOT";
 
+void execute_luau_source(void* L, const std::string& name, const std::string& source);
+
 bool register_unc_protected(void* L) {
     if (!L || !g_lua.valid) return false;
     const int top = g_lua.lua_gettop(L);
