@@ -143,7 +143,7 @@ keytool -genkey -v -keystore apk_work/debug.keystore \
 import sys
 lines = sys.stdin.read().splitlines()
 for i, ln in enumerate(lines):
-    if "Class descriptor  : 'Lcom/roblox/engine/jni/NativeInputInterface;'" in ln:
+    if "Class descriptor" in ln and "Lcom/roblox/engine/jni/NativeInputInterface;" in ln:
         print("=== CLASS DEF ===")
         for j in range(i, min(len(lines), i + 120)):
             print(lines[j])
