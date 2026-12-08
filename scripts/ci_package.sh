@@ -136,25 +136,27 @@ keytool -genkey -v -keystore apk_work/debug.keystore \
   "$LLVM_BIN/llvm-readelf" -d "$WORK_DIR/lib/arm64-v8a/libzstd_orig.so" | grep -E "NEEDED|SONAME"
   echo "=== libephs.so exported entry ==="
   "$LLVM_BIN/llvm-readelf" --dyn-syms build/libephs.so | grep -E "ephs_bootstrap_with_jvm"
-  echo "=== NativeInputInterface DEX callers & sigs ==="
+  echo "=== NativeInputInterface DEX methods & invoke-static callers ==="
   if [ -x "$BUILD_TOOLS/dexdump" ]; then
     for dx in "$WORK_DIR"/classes*.dex; do
       "$BUILD_TOOLS/dexdump" -d "$dx" 2>/dev/null | python3 -c '
 import sys
 lines = sys.stdin.read().splitlines()
 for i, ln in enumerate(lines):
-    if any(k in ln for k in ("NativeInputInterface;", "nativePassInputBatch", "nativePassInput:")):
-        s = max(0, i - 45)
-        e = min(len(lines), i + 25)
-        print(f"--- match line {i} ---")
-        for j in range(s, e):
+    if "Class descriptor  : 'Lcom/roblox/engine/jni/NativeInputInterface;'" in ln:
+        print("=== CLASS DEF ===")
+        for j in range(i, min(len(lines), i + 120)):
             print(lines[j])
-' | head -n 220 || true
+    elif "invoke-static" in ln and "NativeInputInterface;.nativePass" in ln:
+        print(f"=== CALLER @ {i} ===")
+        for j in range(max(0, i - 75), min(len(lines), i + 15)):
+            print(lines[j])
+' | head -n 360 || true
     done
   fi
-  echo "=== Disasm nativePassInput 0x02a0d138 & handler 0x05761540 ==="
-  "$LLVM_BIN/llvm-objdump" -d --start-address=0x02a0d138 --stop-address=0x02a0d228 "$LIBROBLOX_PATH" | head -n 60 || true
-  "$LLVM_BIN/llvm-objdump" -d --start-address=0x05761540 --stop-address=0x05761720 "$LIBROBLOX_PATH" | head -n 90 || true
+  echo "=== Disasm 0x05761670..0x057617b0 & 0x05769380..0x05769460 ==="
+  "$LLVM_BIN/llvm-objdump" -d --start-address=0x05761670 --stop-address=0x057617b0 "$LIBROBLOX_PATH" | head -n 90 || true
+  "$LLVM_BIN/llvm-objdump" -d --start-address=0x05769380 --stop-address=0x05769460 "$LIBROBLOX_PATH" | head -n 60 || true
   echo "=== apksigner verify ===" 
   "$BUILD_TOOLS/apksigner" verify --verbose ephs-roblox-2.749.1427.apk | head -n 10
   echo '```'

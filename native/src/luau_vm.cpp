@@ -2818,6 +2818,10 @@ ExecutorEngine::ExecutorEngine(unc::RuntimeBroker& broker) : broker_(broker) {
 }
 
 void ExecutorEngine::on_script_context_changed() noexcept {
+    {
+        std::lock_guard<std::mutex> vm_lk(g_vm_mu);
+        g_registered_vm_states.clear();
+    }
     autoexec_ran_.store(false, std::memory_order_release);
 }
 
@@ -2850,8 +2854,13 @@ void ExecutorEngine::on_luau_thread_tick(void* lua_state) {
 #ifdef __ANDROID__
     if (run_autoexec && g_ui && g_ui->tablet_optimizer_enabled()) {
         execute_luau_source(lua_state, "ephs.bootstrap",
-            "if game.PlaceId ~= 0 then pcall(function() settings().Rendering.QualityLevel = Enum.QualityLevel.Level01 end) "
-            "pcall(function() local L=game:GetService('Lighting'); L.GlobalShadows=false; L.ShadowSoftness=0 end) end");
+            "if game.PlaceId ~= 0 then "
+            "pcall(function() settings().Rendering.QualityLevel = Enum.QualityLevel.Level01 end) "
+            "pcall(function() local L=game:GetService('Lighting'); L.GlobalShadows=false; L.ShadowSoftness=0; L.FogEnd=9e9; "
+            "for _,v in ipairs(L:GetChildren()) do if v:IsA('PostEffect') then v.Enabled=false end end end) "
+            "pcall(function() local T=workspace:FindFirstChildOfClass('Terrain'); if T then "
+            "T.WaterWaveSize=0; T.WaterWaveSpeed=0; T.WaterReflectance=0; T.WaterTransparency=0 end end) "
+            "end");
     }
 #endif
     if (run_autoexec && (!g_ui_autoexec_disabled())) {
