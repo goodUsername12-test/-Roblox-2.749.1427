@@ -201,8 +201,18 @@ int main() {
         ui_ctrl.set_viewport(1920.0f, 1080.0f);
         CHECK(!ui_ctrl.is_expanded());
 
-        // Tap floating pill using ACTION_POINTER_DOWN (5) and ACTION_POINTER_UP (6)
+        // Drag floating pill by >10px: must reposition pill WITHOUT expanding menu
         auto pill = ui_ctrl.floating_pill_rect();
+        const float orig_px = pill.x;
+        const float orig_py = pill.y;
+        CHECK(ui_ctrl.on_touch(0, orig_px + 10.0f, orig_py + 10.0f));
+        CHECK(ui_ctrl.on_touch(2, orig_px + 110.0f, orig_py + 90.0f));
+        CHECK(ui_ctrl.on_touch(1, orig_px + 110.0f, orig_py + 90.0f));
+        CHECK(!ui_ctrl.is_expanded());
+        pill = ui_ctrl.floating_pill_rect();
+        CHECK(pill.x > orig_px + 50.0f && pill.y > orig_py + 50.0f);
+
+        // Tap floating pill using ACTION_POINTER_DOWN (5) and ACTION_POINTER_UP (6)
         CHECK(ui_ctrl.on_touch(5, pill.x + 10.0f, pill.y + 10.0f));
         CHECK(ui_ctrl.on_touch(6, pill.x + 10.0f, pill.y + 10.0f));
         CHECK(ui_ctrl.is_expanded());
@@ -262,7 +272,15 @@ int main() {
     CHECK(!ephs::stealth::is_plausible_arm64_user_ptr(0x8C4012808C401280ULL));
     CHECK(!ephs::stealth::is_plausible_arm64_user_ptr(0x0000128000001280ULL));
     CHECK(!ephs::stealth::is_plausible_arm64_user_ptr(0xFFFF000012340000ULL));
+    CHECK(!ephs::stealth::is_plausible_arm64_user_ptr(0x00FF0072A4100800ULL));
+    CHECK(!ephs::stealth::is_plausible_arm64_user_ptr(0xB400000000000020ULL));
     CHECK(ephs::stealth::is_plausible_arm64_user_ptr(0x00000072A4100800ULL));
+    CHECK(ephs::stealth::is_plausible_arm64_user_ptr(0xB400006FB15B7990ULL));
+    {
+        char buf[64]{};
+        CHECK(ephs::stealth::is_readable_range(buf, sizeof(buf)));
+        CHECK(!ephs::stealth::is_readable_range(nullptr, 16));
+    }
 
     std::cout << "EPHS host test summary: " << g_passed << " passed, " << g_failed << " failed.\n";
     return g_failed == 0 ? 0 : 1;

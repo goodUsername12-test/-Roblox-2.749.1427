@@ -30,6 +30,7 @@ bool find_and_validate_libroblox(ModuleLayout& out);
 // Scans loaded ELF headers / GOT (.rela.plt and .rela.dyn) for a symbol slot inside a named module.
 bool is_plausible_arm64_user_ptr(std::uintptr_t addr) noexcept;
 bool is_readable_memory(const void* addr, std::size_t len) noexcept;
+bool is_readable_range(const void* addr, std::size_t len) noexcept;
 std::uintptr_t* find_got_slot_in_module(std::uintptr_t module_base, std::uintptr_t module_size, std::string_view symbol_name);
 
 }  // namespace ephs::stealth

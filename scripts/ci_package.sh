@@ -15,9 +15,11 @@ echo "Using Android build-tools: $BUILD_TOOLS"
 
 APKS=$(find apk_work/unzipped -type f \( -name "*.apk" -o -name "*.apks" \) | sort)
 WORK_DIR=""
+SOURCE_ARCHIVE=""
 
 if [ -z "$APKS" ] && [ -f apk_work/unzipped/lib/arm64-v8a/libroblox.so ]; then
   WORK_DIR="apk_work/unzipped"
+  SOURCE_ARCHIVE="apk_work/base.zip"
 elif [ -n "$APKS" ]; then
   COUNT=$(echo "$APKS" | wc -l)
   if [ "$COUNT" -gt 1 ]; then
@@ -27,11 +29,13 @@ elif [ -n "$APKS" ]; then
     mkdir -p apk_work/merged_dir
     unzip -q apk_work/merged.apk -d apk_work/merged_dir
     WORK_DIR="apk_work/merged_dir"
+    SOURCE_ARCHIVE="apk_work/merged.apk"
   else
     SINGLE_APK=$(echo "$APKS" | head -n 1)
     mkdir -p apk_work/single_dir
     unzip -q "$SINGLE_APK" -d apk_work/single_dir
     WORK_DIR="apk_work/single_dir"
+    SOURCE_ARCHIVE="$SINGLE_APK"
   fi
 else
   echo "ERROR: Unrecognized archive layout in base.zip"
@@ -75,22 +79,12 @@ if [ "$STOCK_ROBLOX_SHA256" != "$FINAL_ROBLOX_SHA256" ]; then
 fi
 echo "Confirmed libroblox.so SHA-256 unchanged: $FINAL_ROBLOX_SHA256"
 
-(
-  cd "$WORK_DIR"
-  rm -f ../unsigned.apk
-  UNCOMP_LIST=()
-  [ -f resources.arsc ] && UNCOMP_LIST+=(resources.arsc)
-  while IFS= read -r -d '' f; do
-    UNCOMP_LIST+=("${f#./}")
-  done < <(find . -type f -name "*.so" -print0)
-  if [ "${#UNCOMP_LIST[@]}" -gt 0 ]; then
-    zip -0 -q ../unsigned.apk "${UNCOMP_LIST[@]}"
-  fi
-  zip -qr ../unsigned.apk . -x "resources.arsc" "*.so"
-)
+rm -f apk_work/unsigned.apk
+python3 scripts/repack_apk.py "$SOURCE_ARCHIVE" "$WORK_DIR" apk_work/unsigned.apk
 
+ZIPALIGN_CHECK_ARGS=(-c 4)
 if "$BUILD_TOOLS/zipalign" --help 2>&1 | grep -q -- "-P "; then
-  "$BUILD_TOOLS/zipalign" -f -P 16 4 apk_work/unsigned.apk apk_work/aligned.apk || \
+  "$BUILD_TOOLS/zipalign" -f -P 16 4 apk_work/unsigned.apk apk_work/aligned.apk && ZIPALIGN_CHECK_ARGS=(-c -P 16 4) || \
   "$BUILD_TOOLS/zipalign" -f -p 4 apk_work/unsigned.apk apk_work/aligned.apk
 else
   "$BUILD_TOOLS/zipalign" -f -p 4 apk_work/unsigned.apk apk_work/aligned.apk
@@ -110,7 +104,7 @@ keytool -genkey -v -keystore apk_work/debug.keystore \
   apk_work/aligned.apk
 
 "$BUILD_TOOLS/apksigner" verify --verbose ephs-roblox-2.749.1427.apk
-"$BUILD_TOOLS/zipalign" -c 4 ephs-roblox-2.749.1427.apk
+"$BUILD_TOOLS/zipalign" "${ZIPALIGN_CHECK_ARGS[@]}" ephs-roblox-2.749.1427.apk
 "$BUILD_TOOLS/aapt2" dump badging ephs-roblox-2.749.1427.apk | head -n 15
 
 {
@@ -119,7 +113,7 @@ keytool -genkey -v -keystore apk_work/debug.keystore \
   ls -lh build/libephs.so "$LIBZSTD_PATH" "$WORK_DIR/lib/arm64-v8a/libzstd_orig.so" ephs-roblox-2.749.1427.apk
   echo "libroblox.so SHA-256 (UNMODIFIED): $FINAL_ROBLOX_SHA256"
   "$BUILD_TOOLS/aapt2" dump badging ephs-roblox-2.749.1427.apk | head -n 8
-  unzip -lv ephs-roblox-2.749.1427.apk | grep -E "resources\.arsc|lib/arm64-v8a/(libroblox|libephs|libzstd).*\.so"
+  unzip -lv ephs-roblox-2.749.1427.apk | grep -E "resources\.arsc|shaders.*\.pack|lib/arm64-v8a/(libroblox|libephs|libzstd).*\.so"
   echo "=== libroblox.so NEEDED (untouched) ==="
   "$LLVM_BIN/llvm-readelf" -d "$LIBROBLOX_PATH" | grep -E "NEEDED|SONAME"
   echo "=== libzstd-jni-1.5.7-6.so proxy NEEDED/SONAME ==="

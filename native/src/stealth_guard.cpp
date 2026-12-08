@@ -32,21 +32,31 @@ bool is_rva_in_text(std::uintptr_t rva, std::uintptr_t text_start, std::uintptr_
 }
 
 
-bool is_plausible_arm64_user_ptr(std::uintptr_t addr) noexcept {
-    if (addr < 0x10000ULL) return false;
-    if ((addr & 0x7ULL) != 0ULL) return false;
-    // Reject non-canonical upper bits (Android ARM64 userspace VAs fit in 48 bits; TBI tags are cleared or small)
-    if ((addr >> 48) != 0ULL) return false;
+namespace {
+bool is_valid_arm64_user_addr_unaligned(std::uintptr_t addr) noexcept {
+    // ARM64 userspace VAs use 48 bits [0..47]; bits [48..55] must be zero,
+    // while bits [56..63] may carry an Android 12+ Scudo/TBI pointer tag (e.g. 0xb4).
+    if ((addr & 0x00FF000000000000ULL) != 0ULL) return false;
+    const std::uintptr_t va = addr & 0x0000FFFFFFFFFFFFULL;
+    if (va < 0x10000ULL) return false;
     // Reject Roblox obfuscated-null pattern (0 - slot_lo in both low32 and high32 halves)
     const std::uint64_t lo = static_cast<std::uint64_t>(addr) & 0xFFFFFFFFULL;
     const std::uint64_t hi = static_cast<std::uint64_t>(addr) >> 32;
     if (hi != 0ULL && lo == hi) return false;
+    const std::uint64_t va_hi = static_cast<std::uint64_t>(va) >> 32;
+    if (va_hi != 0ULL && lo == va_hi) return false;
     return true;
+}
+}  // namespace
+
+bool is_plausible_arm64_user_ptr(std::uintptr_t addr) noexcept {
+    if (!is_valid_arm64_user_addr_unaligned(addr)) return false;
+    return (addr & 0x7ULL) == 0ULL;
 }
 
 bool is_readable_memory(const void* addr, std::size_t len) noexcept {
     if (!addr || len == 0 || len > 4096) return false;
-    if (!is_plausible_arm64_user_ptr(reinterpret_cast<std::uintptr_t>(addr))) return false;
+    if (!is_valid_arm64_user_addr_unaligned(reinterpret_cast<std::uintptr_t>(addr))) return false;
 #ifdef __ANDROID__
     static std::mutex probe_mu;
     static int pfd[2] = {-1, -1};
@@ -71,6 +81,18 @@ bool is_readable_memory(const void* addr, std::size_t len) noexcept {
 #else
     return true;
 #endif
+}
+
+bool is_readable_range(const void* addr, std::size_t len) noexcept {
+    if (!addr || len == 0 || len > (16u * 1024u * 1024u)) return false;
+    const auto* p = static_cast<const std::uint8_t*>(addr);
+    std::size_t off = 0;
+    while (off < len) {
+        const std::size_t chunk = (len - off) < 4096u ? (len - off) : 4096u;
+        if (!is_readable_memory(p + off, chunk)) return false;
+        off += chunk;
+    }
+    return true;
 }
 
 std::uintptr_t resolve_elf_dyn_ptr(std::uintptr_t module_base, std::uintptr_t module_size, std::uintptr_t raw_val) noexcept {

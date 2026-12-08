@@ -130,13 +130,21 @@ static void resolve_zstd_symbols(void) {{
     if (!g_orig_handle) {{
         g_orig_handle = open_sibling_lib("libzstd_orig.so", RTLD_NOW | RTLD_LOCAL);
     }}
-    if (!g_orig_handle) return;
+    if (!g_orig_handle) {{
+        void* log_h = dlopen("liblog.so", RTLD_NOW | RTLD_NOLOAD);
+        if (log_h) {{
+            typedef int (*FnLogPrint)(int, const char*, const char*, ...);
+            FnLogPrint logp = (FnLogPrint)dlsym(log_h, "__android_log_print");
+            if (logp) logp(6, "EPHS_ZSTD", "Failed to load libzstd_orig.so: %s", dlerror());
+        }}
+        return;
+    }}
     for (size_t i = 0; i < EPHS_ZSTD_SYM_COUNT; ++i) {{
         g_zstd_ptrs[i] = dlsym(g_orig_handle, kSymNames[i]);
     }}
 }}
 
-__attribute__((constructor, visibility("hidden")))
+__attribute__((constructor))
 static void zstd_proxy_ctor(void) {{
     pthread_once(&g_resolve_once, resolve_zstd_symbols);
 }}
@@ -180,7 +188,7 @@ def main():
     funcs, objs = extract_exported_funcs(readelf_bin, orig_so)
     print(f"libzstd_orig.so exported: {len(funcs)} FUNC, {len(objs)} OBJECT")
     if objs:
-        print("OBJECT symbols:", objs[:20])
+        raise RuntimeError(f"Unsupported OBJECT exports in libzstd_orig.so: {objs[:20]}")
     if len(funcs) == 0:
         raise RuntimeError("No exported FUNC symbols found in libzstd_orig.so")
 

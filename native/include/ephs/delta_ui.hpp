@@ -102,8 +102,11 @@ private:
     float pill_x_ = 28.0f;
     float pill_y_ = 120.0f;
     bool dragging_pill_ = false;
+    bool pill_drag_moved_ = false;
     float drag_dx_ = 0.0f;
     float drag_dy_ = 0.0f;
+    float drag_start_x_ = 0.0f;
+    float drag_start_y_ = 0.0f;
 
     std::vector<ScriptTabBuffer> script_tabs_;
     int active_script_idx_ = 0;

@@ -331,22 +331,33 @@ bool DeltaOverlayController::on_touch(int raw_action, float x, float y) {
         Rect pill = floating_pill_rect();
         if (action == kActionDown && pill.contains(x, y)) {
             dragging_pill_ = true;
+            pill_drag_moved_ = false;
             drag_dx_ = x - pill_x_;
             drag_dy_ = y - pill_y_;
+            drag_start_x_ = x;
+            drag_start_y_ = y;
             return true;
         }
         if (action == kActionMove && dragging_pill_) {
+            if (std::abs(x - drag_start_x_) >= 10.0f || std::abs(y - drag_start_y_) >= 10.0f) {
+                pill_drag_moved_ = true;
+            }
             pill_x_ = std::clamp(x - drag_dx_, 8.0f, std::max(8.0f, vw_ - 64.0f));
             pill_y_ = std::clamp(y - drag_dy_, 8.0f, std::max(8.0f, vh_ - 64.0f));
             return true;
         }
         if (action == kActionCancel && dragging_pill_) {
             dragging_pill_ = false;
+            pill_drag_moved_ = false;
             return true;
         }
         if (action == kActionUp && dragging_pill_) {
+            const bool was_moved = pill_drag_moved_ ||
+                                   std::abs(x - drag_start_x_) >= 10.0f ||
+                                   std::abs(y - drag_start_y_) >= 10.0f;
             dragging_pill_ = false;
-            if (std::abs((x - drag_dx_) - pill_x_) < 10.0f && std::abs((y - drag_dy_) - pill_y_) < 10.0f) {
+            pill_drag_moved_ = false;
+            if (!was_moved) {
                 expanded_ = true;
             }
             return true;

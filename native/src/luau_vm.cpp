@@ -216,20 +216,23 @@ std::string compile_luau_bytecode(std::string_view src) {
 }
 
 void elevate_lua_state(void* L, std::uint32_t identity, std::uint64_t caps) noexcept {
-    if (!L || !g_lua.valid) return;
+    if (!L || !g_lua.valid || !stealth::is_readable_memory(L, 0x80)) return;
     if (void* es = g_lua.get_extraspace(L)) {
-        if (config::kExtraSpaceOffsets.capabilities.has_value()) {
+        if (config::kExtraSpaceOffsets.capabilities.has_value() &&
+            stealth::is_readable_memory(es, *config::kExtraSpaceOffsets.capabilities + sizeof(std::uint64_t))) {
             *reinterpret_cast<std::uint64_t*>(
                 reinterpret_cast<std::uintptr_t>(es) + *config::kExtraSpaceOffsets.capabilities) = caps;
         }
     }
     if (void* sec = g_lua.get_sec_ctx(L)) {
-        *reinterpret_cast<std::uint32_t*>(
-            reinterpret_cast<std::uintptr_t>(sec) + config::kSecCtxIdentityOffset) = identity;
-        *reinterpret_cast<std::uint64_t*>(
-            reinterpret_cast<std::uintptr_t>(sec) + config::kSecCtxCapsOffset) = caps;
-        *reinterpret_cast<std::uintptr_t*>(
-            reinterpret_cast<std::uintptr_t>(sec) + 0x30u) = 0u;
+        if (stealth::is_readable_memory(sec, 0x38u)) {
+            *reinterpret_cast<std::uint32_t*>(
+                reinterpret_cast<std::uintptr_t>(sec) + config::kSecCtxIdentityOffset) = identity;
+            *reinterpret_cast<std::uint64_t*>(
+                reinterpret_cast<std::uintptr_t>(sec) + config::kSecCtxCapsOffset) = caps;
+            *reinterpret_cast<std::uintptr_t*>(
+                reinterpret_cast<std::uintptr_t>(sec) + 0x30u) = 0u;
+        }
     }
 }
 
@@ -245,13 +248,14 @@ std::string read_lua_str(void* L, int idx) {
     const std::uint32_t len = *reinterpret_cast<const std::uint32_t*>(ts_addr + config::kTStringLenOffset);
     if (len == 0 || len > (16u * 1024u * 1024u)) return {};
     const char* data = reinterpret_cast<const char*>(ts_addr + config::kTStringDataOffset);
-    if (!stealth::is_readable_memory(data, len < 256u ? len : 256u)) return {};
+    if (!stealth::is_readable_range(data, len)) return {};
     return std::string(data, len);
 }
 
 bool read_lua_bool(void* L, int idx) noexcept {
+    if (!L || !g_lua.valid || !g_lua.lua_index2addr) return false;
     void* tv = g_lua.lua_index2addr(L, idx);
-    if (!tv) return false;
+    if (!stealth::is_readable_memory(tv, 16)) return false;
     const int tt = *reinterpret_cast<const int*>(reinterpret_cast<std::uintptr_t>(tv) + 0x0c);
     if (tt == kLuaTNil) return false;
     if (tt == kLuaTBoolean) return *reinterpret_cast<const int*>(tv) != 0;
@@ -259,8 +263,12 @@ bool read_lua_bool(void* L, int idx) noexcept {
 }
 
 double read_lua_number(void* L, int idx, bool* ok = nullptr) noexcept {
+    if (!L || !g_lua.valid || !g_lua.lua_index2addr) {
+        if (ok) *ok = false;
+        return 0.0;
+    }
     void* tv = g_lua.lua_index2addr(L, idx);
-    if (!tv) {
+    if (!stealth::is_readable_memory(tv, 16)) {
         if (ok) *ok = false;
         return 0.0;
     }
@@ -327,9 +335,10 @@ int unc_getexecutorname(void* L) {
 
 int unc_checkcaller(void* L) {
     bool is_exec = g_in_executor_call;
-    if (!is_exec && L) {
+    if (!is_exec && L && stealth::is_readable_memory(L, 0x80)) {
         if (void* es = g_lua.get_extraspace(L)) {
-            if (config::kExtraSpaceOffsets.capabilities.has_value()) {
+            if (config::kExtraSpaceOffsets.capabilities.has_value() &&
+                stealth::is_readable_memory(es, *config::kExtraSpaceOffsets.capabilities + sizeof(std::uint64_t))) {
                 auto caps = *reinterpret_cast<const std::uint64_t*>(
                     reinterpret_cast<std::uintptr_t>(es) + *config::kExtraSpaceOffsets.capabilities);
                 is_exec = (caps == kExecutorCapabilities);
@@ -359,8 +368,10 @@ int unc_getrenv(void* L) {
 int unc_getthreadidentity(void* L) {
     std::uint32_t id = 0;
     if (void* sec = g_lua.get_sec_ctx(L)) {
-        id = *reinterpret_cast<const std::uint32_t*>(
-            reinterpret_cast<std::uintptr_t>(sec) + config::kSecCtxIdentityOffset);
+        if (stealth::is_readable_memory(sec, config::kSecCtxIdentityOffset + sizeof(std::uint32_t))) {
+            id = *reinterpret_cast<const std::uint32_t*>(
+                reinterpret_cast<std::uintptr_t>(sec) + config::kSecCtxIdentityOffset);
+        }
     }
     g_lua.lua_pushnumber(L, static_cast<double>(id));
     return 1;
@@ -405,9 +416,10 @@ int unc_loadstring(void* L) {
 
 int unc_setreadonly(void* L) {
     void* tv = g_lua.lua_index2addr(L, 1);
-    if (tv && *reinterpret_cast<const int*>(reinterpret_cast<std::uintptr_t>(tv) + 0x0c) == kLuaTTable) {
-        std::uintptr_t tbl = *reinterpret_cast<const std::uintptr_t*>(tv);
-        if (tbl) {
+    if (stealth::is_readable_memory(tv, 16) &&
+        *reinterpret_cast<const int*>(reinterpret_cast<std::uintptr_t>(tv) + 0x0c) == kLuaTTable) {
+        const std::uintptr_t tbl = *reinterpret_cast<const std::uintptr_t*>(tv);
+        if (stealth::is_readable_memory(reinterpret_cast<const void*>(tbl), config::kTableReadOnlyOffset + 1)) {
             *reinterpret_cast<std::uint8_t*>(tbl + config::kTableReadOnlyOffset) = read_lua_bool(L, 2) ? 1 : 0;
         }
     }
@@ -417,9 +429,10 @@ int unc_setreadonly(void* L) {
 int unc_isreadonly(void* L) {
     bool ro = false;
     void* tv = g_lua.lua_index2addr(L, 1);
-    if (tv && *reinterpret_cast<const int*>(reinterpret_cast<std::uintptr_t>(tv) + 0x0c) == kLuaTTable) {
-        std::uintptr_t tbl = *reinterpret_cast<const std::uintptr_t*>(tv);
-        if (tbl) {
+    if (stealth::is_readable_memory(tv, 16) &&
+        *reinterpret_cast<const int*>(reinterpret_cast<std::uintptr_t>(tv) + 0x0c) == kLuaTTable) {
+        const std::uintptr_t tbl = *reinterpret_cast<const std::uintptr_t*>(tv);
+        if (stealth::is_readable_memory(reinterpret_cast<const void*>(tbl), config::kTableReadOnlyOffset + 1)) {
             ro = (*reinterpret_cast<const std::uint8_t*>(tbl + config::kTableReadOnlyOffset) != 0);
         }
     }
@@ -685,19 +698,39 @@ int unc_drawing_newindex(void* L) {
     if (!g_broker->drawings().get(id, obj)) return 0;
 
     std::string key = read_lua_str(L, 2);
+    bool num_ok = false;
     if (key == "Visible") obj.visible = read_lua_bool(L, 3);
     else if (key == "Filled") obj.filled = read_lua_bool(L, 3);
     else if (key == "Center") obj.center_text = read_lua_bool(L, 3);
     else if (key == "Outline") obj.outline = read_lua_bool(L, 3);
-    else if (key == "ZIndex") obj.z_index = static_cast<int>(read_lua_number(L, 3));
-    else if (key == "Thickness") obj.thickness = static_cast<float>(read_lua_number(L, 3));
-    else if (key == "NumSides") obj.num_sides = static_cast<int>(read_lua_number(L, 3));
-    else if (key == "Radius") obj.radius = static_cast<float>(read_lua_number(L, 3));
-    else if (key == "Size") {
-        if (g_lua.lua_type(L, 3) == kLuaTNumber) obj.text_size = static_cast<float>(read_lua_number(L, 3));
-        else read_vec2_field(L, 3, obj.size);
+    else if (key == "ZIndex") {
+        const double v = read_lua_number(L, 3, &num_ok);
+        if (num_ok) obj.z_index = static_cast<int>(v);
     }
-    else if (key == "Transparency") obj.color.a = static_cast<float>(read_lua_number(L, 3));
+    else if (key == "Thickness") {
+        const double v = read_lua_number(L, 3, &num_ok);
+        if (num_ok) obj.thickness = static_cast<float>(v);
+    }
+    else if (key == "NumSides") {
+        const double v = read_lua_number(L, 3, &num_ok);
+        if (num_ok) obj.num_sides = static_cast<int>(v);
+    }
+    else if (key == "Radius") {
+        const double v = read_lua_number(L, 3, &num_ok);
+        if (num_ok) obj.radius = static_cast<float>(v);
+    }
+    else if (key == "Size") {
+        if (g_lua.lua_type(L, 3) == kLuaTNumber) {
+            const double v = read_lua_number(L, 3, &num_ok);
+            if (num_ok) obj.text_size = static_cast<float>(v);
+        } else {
+            read_vec2_field(L, 3, obj.size);
+        }
+    }
+    else if (key == "Transparency") {
+        const double v = read_lua_number(L, 3, &num_ok);
+        if (num_ok) obj.color.a = static_cast<float>(v);
+    }
     else if (key == "Text") obj.text = read_lua_str(L, 3);
     else if (key == "Color") read_color3_field(L, 3, obj.color);
     else if (key == "OutlineColor") read_color3_field(L, 3, obj.outline_color);
@@ -1002,6 +1035,7 @@ struct GlOverlayProgram {
     FnBindFramebuffer bind_fb = nullptr;
     bool procs_probed = false;
     bool failed = false;
+    std::mutex mu;
 
     void ensure_ready() {
         EGLContext cur_ctx = eglGetCurrentContext();
@@ -1092,6 +1126,8 @@ struct GlOverlayProgram {
 
     void draw_vertices(const std::vector<drawing::Vertex2D>& verts, float vw, float vh) {
         if (verts.empty() || vw <= 0.0f || vh <= 0.0f) return;
+        std::lock_guard<std::mutex> gl_lk(mu);
+        for (int i = 0; i < 8 && glGetError() != GL_NO_ERROR; ++i) {}
         ensure_ready();
         if (failed || program == 0 || vbo == 0 || loc_pos < 0 || loc_col < 0) return;
 
@@ -1108,6 +1144,9 @@ struct GlOverlayProgram {
         GLboolean prev_cull = glIsEnabled(GL_CULL_FACE);
         GLboolean prev_scissor = glIsEnabled(GL_SCISSOR_TEST);
         GLboolean prev_stencil = glIsEnabled(0x0B90 /* GL_STENCIL_TEST */);
+        GLboolean prev_sample_a2c = glIsEnabled(0x809E /* GL_SAMPLE_ALPHA_TO_COVERAGE */);
+        GLboolean prev_rast_discard = glIsEnabled(0x8C89 /* GL_RASTERIZER_DISCARD */);
+        for (int i = 0; i < 4 && glGetError() != GL_NO_ERROR; ++i) {}
         GLint prev_src_rgb = 0, prev_dst_rgb = 0;
         GLint prev_src_a = 0, prev_dst_a = 0;
         GLint prev_eq_rgb = 0, prev_eq_a = 0;
@@ -1136,6 +1175,8 @@ struct GlOverlayProgram {
         glDisable(GL_CULL_FACE);
         glDisable(GL_SCISSOR_TEST);
         glDisable(0x0B90 /* GL_STENCIL_TEST */);
+        glDisable(0x809E /* GL_SAMPLE_ALPHA_TO_COVERAGE */);
+        glDisable(0x8C89 /* GL_RASTERIZER_DISCARD */);
         glEnable(GL_BLEND);
         if (blend_eq_sep) blend_eq_sep(0x8006 /* GL_FUNC_ADD */, 0x8006);
         if (blend_func_sep) {
@@ -1183,6 +1224,8 @@ struct GlOverlayProgram {
         if (prev_cull) glEnable(GL_CULL_FACE);
         if (prev_scissor) glEnable(GL_SCISSOR_TEST);
         if (prev_stencil) glEnable(0x0B90);
+        if (prev_sample_a2c) glEnable(0x809E);
+        if (prev_rast_discard) glEnable(0x8C89);
         for (int i = 0; i < 8 && glGetError() != GL_NO_ERROR; ++i) {}
     }
 };
@@ -1216,7 +1259,8 @@ void JNICALL hooked_native_pass_input_batch(JNIEnv* env, jclass cls,
 }
 
 bool try_install_jni_input_hook() {
-    std::lock_guard<std::mutex> lk(g_input_hook_mu);
+    std::unique_lock<std::mutex> lk(g_input_hook_mu, std::try_to_lock);
+    if (!lk.owns_lock()) return false;
     if (g_input_hook_done.load(std::memory_order_acquire)) return true;
     if (g_orig_input_addr == 0) return false;
     JavaVM* jvm = android::get_java_vm();
@@ -1270,12 +1314,14 @@ EGLBoolean hooked_egl_swap_buffers(EGLDisplay dpy, EGLSurface surf) {
     }
 
     if (g_ui && g_broker &&
+        dpy != EGL_NO_DISPLAY && surf != EGL_NO_SURFACE &&
+        eglGetCurrentDisplay() == dpy &&
         eglGetCurrentContext() != EGL_NO_CONTEXT &&
         eglGetCurrentSurface(EGL_DRAW) == surf) {
         EGLint w = 0, h = 0;
-        eglQuerySurface(dpy, surf, EGL_WIDTH, &w);
-        eglQuerySurface(dpy, surf, EGL_HEIGHT, &h);
-        if (w >= 64 && h >= 64) {
+        if (eglQuerySurface(dpy, surf, EGL_WIDTH, &w) == EGL_TRUE &&
+            eglQuerySurface(dpy, surf, EGL_HEIGHT, &h) == EGL_TRUE &&
+            w >= 64 && h >= 64) {
             g_egl_swap_seen.store(true, std::memory_order_release);
             g_ui->set_viewport(static_cast<float>(w), static_cast<float>(h));
             std::vector<drawing::Vertex2D> verts;
@@ -1336,11 +1382,17 @@ int hooked_waiting_hybrid_step(void* job, void* stats) {
     static void* s_last_L = nullptr;
 
     const auto job_addr = reinterpret_cast<std::uintptr_t>(job);
+    if (!stealth::is_plausible_arm64_user_ptr(job_addr)) {
+        return step_ret;
+    }
     void* sc = nullptr;
     {
         std::lock_guard<std::mutex> clk(s_cache_mu);
         if (job == s_last_job && s_last_sc != nullptr) {
-            sc = *reinterpret_cast<void**>(job_addr + config::kWaitingHybridJobScriptContextOffset);
+            void* sc_cand = *reinterpret_cast<void**>(job_addr + config::kWaitingHybridJobScriptContextOffset);
+            if (sc_cand == s_last_sc) {
+                sc = sc_cand;
+            }
         }
     }
     if (!sc) {
