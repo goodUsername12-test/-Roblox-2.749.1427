@@ -55,7 +55,9 @@ using FnEglSwapBuffers = EGLBoolean (*)(EGLDisplay, EGLSurface);
 FnEglSwapBuffers g_orig_egl_swap = nullptr;
 
 using FnNativePassInputBatch = void (*)(JNIEnv*, jclass, jintArray, jfloatArray, jint, jint, jint, jint);
+std::uintptr_t g_orig_pass_input_addr = 0;
 std::uintptr_t g_orig_input_addr = 0;
+std::atomic<jint> g_ui_touch_ptr_id{-1};
 std::atomic<bool> g_input_hook_done{false};
 std::atomic<bool> g_egl_swap_seen{false};
 std::atomic<int> g_input_hook_attempts{0};
@@ -1634,19 +1636,78 @@ struct GlOverlayProgram {
 
 GlOverlayProgram g_gl_overlay;
 
+bool dispatch_roblox_touch_to_ui(jint ptr_id, jfloat x, jfloat y, jint rbx_event, jint view_w, jint view_h) {
+    if (!g_ui) return false;
+    const int action = drawing::map_roblox_input_state_to_android_action(static_cast<int>(rbx_event));
+    if (action < 0) return false;
+
+    float px = static_cast<float>(x);
+    float py = static_cast<float>(y);
+    drawing::scale_roblox_input_coords(
+        static_cast<float>(x), static_cast<float>(y),
+        static_cast<int>(view_w), static_cast<int>(view_h),
+        g_ui->viewport_width(), g_ui->viewport_height(),
+        px, py);
+
+    const jint active_ptr = g_ui_touch_ptr_id.load(std::memory_order_acquire);
+    if (rbx_event == 0) {
+        if (active_ptr == -1 || active_ptr == ptr_id) {
+            if (g_ui->on_touch(action, px, py)) {
+                g_ui_touch_ptr_id.store(ptr_id, std::memory_order_release);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    if (active_ptr == ptr_id) {
+        g_ui->on_touch(action, px, py);
+        if (rbx_event == 2) {
+            g_ui_touch_ptr_id.store(-1, std::memory_order_release);
+        }
+        return true;
+    }
+    return false;
+}
+
+void JNICALL hooked_native_pass_input(JNIEnv* env, jclass cls,
+                                      jint ptr_id, jfloat x, jfloat y,
+                                      jint event_type, jint view_w, jint view_h) {
+    if (dispatch_roblox_touch_to_ui(ptr_id, x, y, event_type, view_w, view_h)) {
+        return;
+    }
+    if (g_orig_pass_input_addr != 0) {
+        reinterpret_cast<FnNativePassInput>(g_orig_pass_input_addr)(
+            env, cls, ptr_id, x, y, event_type, view_w, view_h);
+    }
+}
+
 void JNICALL hooked_native_pass_input_batch(JNIEnv* env, jclass cls,
                                             jintArray ptr_ids, jfloatArray coords,
                                             jint count, jint event_type,
-                                            jint arg4, jint arg5) {
+                                            jint view_w, jint view_h) {
     if (g_ui && env && coords && count >= 1) {
         const jsize arr_len = env->GetArrayLength(coords);
         if (env->ExceptionCheck()) {
             env->ExceptionClear();
         } else if (arr_len >= 2) {
+            jint ptr0 = 0;
+            if (ptr_ids) {
+                const jsize id_len = env->GetArrayLength(ptr_ids);
+                if (env->ExceptionCheck()) {
+                    env->ExceptionClear();
+                } else if (id_len >= 1) {
+                    env->GetIntArrayRegion(ptr_ids, 0, 1, &ptr0);
+                    if (env->ExceptionCheck()) {
+                        env->ExceptionClear();
+                        ptr0 = 0;
+                    }
+                }
+            }
             jfloat xy[2]{0.0f, 0.0f};
             env->GetFloatArrayRegion(coords, 0, 2, xy);
             if (!env->ExceptionCheck()) {
-                if (g_ui->on_touch(static_cast<int>(event_type), xy[0], xy[1])) {
+                if (dispatch_roblox_touch_to_ui(ptr0, xy[0], xy[1], event_type, view_w, view_h)) {
                     return;
                 }
             } else {
@@ -1656,7 +1717,7 @@ void JNICALL hooked_native_pass_input_batch(JNIEnv* env, jclass cls,
     }
     if (g_orig_input_addr != 0) {
         reinterpret_cast<FnNativePassInputBatch>(g_orig_input_addr)(
-            env, cls, ptr_ids, coords, count, event_type, arg4, arg5);
+            env, cls, ptr_ids, coords, count, event_type, view_w, view_h);
     }
 }
 
@@ -1664,7 +1725,7 @@ bool try_install_jni_input_hook() {
     std::unique_lock<std::mutex> lk(g_input_hook_mu, std::try_to_lock);
     if (!lk.owns_lock()) return false;
     if (g_input_hook_done.load(std::memory_order_acquire)) return true;
-    if (g_orig_input_addr == 0) return false;
+    if (g_orig_pass_input_addr == 0 && g_orig_input_addr == 0) return false;
     JavaVM* jvm = android::get_java_vm();
     if (!jvm) return false;
 
@@ -1678,17 +1739,39 @@ bool try_install_jni_input_hook() {
     bool installed = false;
     jclass cls = android::find_app_class(env, "com.roblox.engine.jni.NativeInputInterface");
     if (cls) {
-        static constexpr const char* kMethodName = "nativePassInputBatch";
-        static constexpr const char* kSig = "([I[FIIII)V";
-        jmethodID mid = env->GetStaticMethodID(cls, kMethodName, kSig);
-        if (!mid) {
-            env->ExceptionClear();
-        } else {
-            JNINativeMethod nm{
-                const_cast<char*>(kMethodName),
-                const_cast<char*>(kSig),
-                reinterpret_cast<void*>(&hooked_native_pass_input_batch)};
-            if (env->RegisterNatives(cls, &nm, 1) == JNI_OK) {
+        JNINativeMethod methods[2]{};
+        int count = 0;
+
+        static constexpr const char* kSingleName = "nativePassInput";
+        static constexpr const char* kSingleSig = "(IFFIII)V";
+        if (g_orig_pass_input_addr != 0) {
+            jmethodID mid1 = env->GetStaticMethodID(cls, kSingleName, kSingleSig);
+            if (!mid1) {
+                env->ExceptionClear();
+            } else {
+                methods[count++] = JNINativeMethod{
+                    const_cast<char*>(kSingleName),
+                    const_cast<char*>(kSingleSig),
+                    reinterpret_cast<void*>(&hooked_native_pass_input)};
+            }
+        }
+
+        static constexpr const char* kBatchName = "nativePassInputBatch";
+        static constexpr const char* kBatchSig = "([I[FIIII)V";
+        if (g_orig_input_addr != 0) {
+            jmethodID mid2 = env->GetStaticMethodID(cls, kBatchName, kBatchSig);
+            if (!mid2) {
+                env->ExceptionClear();
+            } else {
+                methods[count++] = JNINativeMethod{
+                    const_cast<char*>(kBatchName),
+                    const_cast<char*>(kBatchSig),
+                    reinterpret_cast<void*>(&hooked_native_pass_input_batch)};
+            }
+        }
+
+        if (count > 0) {
+            if (env->RegisterNatives(cls, methods, count) == JNI_OK) {
                 installed = true;
                 g_input_hook_done.store(true, std::memory_order_release);
             } else {
@@ -2857,6 +2940,8 @@ void ExecutorEngine::on_luau_thread_tick(void* lua_state) {
     if (run_autoexec && g_ui && g_ui->tablet_optimizer_enabled()) {
         execute_luau_source(lua_state, "ephs.bootstrap",
             "if game.PlaceId ~= 0 then "
+            "if not game:IsLoaded() then pcall(function() game.Loaded:Wait() end) end "
+            "task.wait(1) "
             "pcall(function() settings().Rendering.QualityLevel = Enum.QualityLevel.Level01 end) "
             "pcall(function() local L=game:GetService('Lighting'); L.GlobalShadows=false; L.ShadowSoftness=0; L.FogEnd=9e9; "
             "for _,v in ipairs(L:GetChildren()) do if v:IsA('PostEffect') then v.Enabled=false end end end) "
@@ -2969,12 +3054,18 @@ bool ExecutorEngine::start() {
         }
     }
 
+    if (config::kFnNativePassInput.is_ready() &&
+        stealth::is_rva_in_text(*config::kFnNativePassInput.rva, mod.text_start, mod.text_end)) {
+        g_orig_pass_input_addr = mod.base + *config::kFnNativePassInput.rva;
+    }
     if (config::kFnNativePassInputBatch.is_ready() &&
         stealth::is_rva_in_text(*config::kFnNativePassInputBatch.rva, mod.text_start, mod.text_end)) {
         g_orig_input_addr = mod.base + *config::kFnNativePassInputBatch.rva;
+    }
+    if (g_orig_pass_input_addr != 0 || g_orig_input_addr != 0) {
         if (try_install_jni_input_hook()) {
             status_.input_hook_installed = true;
-            broker_.log("INFO", "Installed JNI NativeInputInterface touch hook.");
+            broker_.log("INFO", "Installed JNI NativeInputInterface touch hook (single + batch).");
         }
     }
 

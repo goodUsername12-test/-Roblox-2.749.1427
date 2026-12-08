@@ -46,6 +46,7 @@ int main() {
     CHECK(config::kFnScriptContextSpawn.is_ready());
     CHECK(config::kFnGetExtraSpace.is_ready());
     CHECK(config::kFnLuaToThread.is_ready());
+    CHECK(config::kFnNativePassInput.is_ready() && *config::kFnNativePassInput.rva == 0x02a0d138u);
     CHECK(config::kFnNativePassInputBatch.is_ready());
     // All Luau C-API & ExtraSpace RVAs verified for Roblox 2.749.1427
     CHECK(config::kFnLuaPCall.is_ready() && *config::kFnLuaPCall.rva == 0x0236ff84u);
@@ -318,6 +319,33 @@ int main() {
         CHECK(vk_shaders::kOverlayFragSpv.size() >= 16);
         CHECK(vk_shaders::kOverlayFragSpv[0] == 0x07230203u);
         CHECK(vk_shaders::kOverlayFragSpv[1] == 0x00010000u);
+    }
+
+    // 9. Roblox input DP->pixel scaling, enum mapping (0=DOWN, 1=MOVE, 2=UP), and pill tap->open
+    {
+        CHECK(drawing::map_roblox_input_state_to_android_action(0) == 0);
+        CHECK(drawing::map_roblox_input_state_to_android_action(1) == 2);
+        CHECK(drawing::map_roblox_input_state_to_android_action(2) == 1);
+        CHECK(drawing::map_roblox_input_state_to_android_action(99) == -1);
+
+        float px = 0.0f, py = 0.0f;
+        drawing::scale_roblox_input_coords(75.0f, 104.0f, 1280, 800, 1920.0f, 1200.0f, px, py);
+        CHECK(px >= 112.0f && px <= 113.0f);
+        CHECK(py >= 155.5f && py <= 156.5f);
+
+        unc::RuntimeBroker b3(std::filesystem::temp_directory_path() / "ephs_v52_test");
+        ui::DeltaOverlayController u3(b3);
+        u3.set_viewport(1920.0f, 1200.0f);
+        CHECK(!u3.is_expanded());
+        auto pill3 = u3.floating_pill_rect();
+        const float tap_x_dp = (pill3.x + pill3.w * 0.5f) * (1280.0f / 1920.0f);
+        const float tap_y_dp = (pill3.y + pill3.h * 0.5f) * (800.0f / 1200.0f);
+        float sx = 0.0f, sy = 0.0f;
+        drawing::scale_roblox_input_coords(tap_x_dp, tap_y_dp, 1280, 800, 1920.0f, 1200.0f, sx, sy);
+        CHECK(u3.on_touch(drawing::map_roblox_input_state_to_android_action(0), sx, sy));
+        CHECK(u3.on_touch(drawing::map_roblox_input_state_to_android_action(2), sx, sy));
+        CHECK(u3.is_expanded());
+        std::filesystem::remove_all(std::filesystem::temp_directory_path() / "ephs_v52_test");
     }
 
     std::cout << "EPHS host test summary: " << g_passed << " passed, " << g_failed << " failed.\n";
