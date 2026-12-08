@@ -101,3 +101,5 @@ keytool -genkey -v -keystore apk_work/debug.keystore \
   echo '```'
 } > /tmp/ci_rep.txt
 gh issue comment 1 --body-file /tmp/ci_rep.txt || true
+
+bash scripts/ci_diagnose.sh
