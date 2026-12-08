@@ -2,35 +2,26 @@
 import subprocess
 import sys
 
-def dump_range(objdump_bin: str, so_path: str, start: int, stop: int) -> str:
+def dump_range(objdump_bin: str, so_path: str, label: str, s: int, e: int, max_lines: int = 80) -> str:
     out = subprocess.check_output(
-        [objdump_bin, "-d", f"--start-address=0x{start:x}", f"--stop-address=0x{stop:x}", so_path],
+        [objdump_bin, "-d", f"--start-address=0x{s:x}", f"--stop-address=0x{e:x}", so_path],
         stderr=subprocess.STDOUT, text=True)
-    return out
+    lines = [ln for ln in out.splitlines() if ln.startswith(" ") or ln.strip().startswith("0")]
+    return f"=== {label} ===\n" + "\n".join(lines[:max_lines])
 
 def main():
     so_path, objdump_bin = sys.argv[1], sys.argv[2]
-    # Scan for all function boundaries and bl 0x2226220 (lua_index2addr) in Luau API ranges
-    lines_out = []
-    for label, s, e in [
-        ("RANGE_2225a00_2227500", 0x02225a00, 0x02227500),
-        ("RANGE_230dc00_230e400", 0x0230dc00, 0x0230e400),
-        ("RANGE_40a1500_40a1b00", 0x040a1500, 0x040a1b00),
-    ]:
-        lines_out.append(f"=== {label} ===")
-        out = dump_range(objdump_bin, so_path, s, e)
-        raw_lines = out.splitlines()
-        for idx, ln in enumerate(raw_lines):
-            # Print lines around prologues (stp x29, x30 / sub sp, sp), ret, or bl 0x2226220
-            if ("bl\t0x2226220" in ln or "stp\tx29, x30, [sp, #" in ln or
-                "sub\tsp, sp, #" in ln or "\tret" in ln or "ldp\tx9, x8, [x0, #0x58]" in ln):
-                lo = max(0, idx - 1)
-                hi = min(len(raw_lines), idx + 12)
-                lines_out.append("--- match ---")
-                lines_out.extend(raw_lines[lo:hi])
-
+    blocks = [
+        dump_range(objdump_bin, so_path, "fn_0x02226154 (pushlstring?)", 0x02226154, 0x02226220, 60),
+        dump_range(objdump_bin, so_path, "fn_0x02226220 (index2addr?)", 0x02226220, 0x022262c8, 50),
+        dump_range(objdump_bin, so_path, "fn_0x022262c8 (type?)", 0x022262c8, 0x02226330, 35),
+        dump_range(objdump_bin, so_path, "fn_0x02226908..0x02226a78 (pushcclosurek + next)", 0x02226908, 0x02226a78, 95),
+        dump_range(objdump_bin, so_path, "fn_0x02226a78 (tolstring?)", 0x02226a78, 0x02226c28, 110),
+        dump_range(objdump_bin, so_path, "fn_0x02226e80_to_0x02227000", 0x02226e80, 0x02227000, 100),
+        dump_range(objdump_bin, so_path, "fn_0x040a1680_to_0x040a1880 (luaB_pcall etc)", 0x040a1680, 0x040a1880, 120),
+    ]
     with open("/tmp/luau_verify.txt", "w") as f:
-        f.write("\n".join(lines_out))
+        f.write("\n".join(blocks))
 
 if __name__ == "__main__":
     main()
