@@ -13,6 +13,7 @@ struct VmHookStatus {
     bool libroblox_found = false;
     std::uintptr_t libroblox_base = 0;
     bool egl_hook_installed = false;
+    bool vulkan_hook_installed = false;
     bool input_hook_installed = false;
     bool task_spawn_hook_installed = false;
     bool lua_state_captured = false;

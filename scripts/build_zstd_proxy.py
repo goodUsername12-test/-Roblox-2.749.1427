@@ -135,7 +135,7 @@ static void resolve_zstd_symbols(void) {{
         if (log_h) {{
             typedef int (*FnLogPrint)(int, const char*, const char*, ...);
             FnLogPrint logp = (FnLogPrint)dlsym(log_h, "__android_log_print");
-            if (logp) logp(6, "EPHS_ZSTD", "Failed to load libzstd_orig.so: %s", dlerror());
+            if (logp) logp(6, "zstd-jni", "Failed to load libzstd_orig.so: %s", dlerror());
         }}
         return;
     }}

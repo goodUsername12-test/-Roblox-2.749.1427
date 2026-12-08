@@ -189,4 +189,22 @@ void append_quad_tris(std::vector<Vertex2D>& verts, Vec2 a, Vec2 b, Vec2 c_pt, V
     }
 }
 
+void apply_vk_pretransform_pixels(std::vector<Vertex2D>& verts, float fb_w, float fb_h, int pretransform_deg) noexcept {
+    if (pretransform_deg == 0 || fb_w <= 0.0f || fb_h <= 0.0f) return;
+    for (auto& v : verts) {
+        const float x = v.x;
+        const float y = v.y;
+        if (pretransform_deg == 90) {
+            v.x = y;
+            v.y = fb_h - x;
+        } else if (pretransform_deg == 180) {
+            v.x = fb_w - x;
+            v.y = fb_h - y;
+        } else if (pretransform_deg == 270) {
+            v.x = fb_w - y;
+            v.y = x;
+        }
+    }
+}
+
 }  // namespace ephs::drawing

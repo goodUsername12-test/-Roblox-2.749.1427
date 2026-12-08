@@ -106,7 +106,7 @@ fi
 
 keytool -genkey -v -keystore apk_work/debug.keystore \
   -storepass android -alias androiddebugkey -keypass android \
-  -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=EPHS,O=Android,C=US"
+  -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
 
 "$BUILD_TOOLS/apksigner" sign \
   --ks apk_work/debug.keystore \

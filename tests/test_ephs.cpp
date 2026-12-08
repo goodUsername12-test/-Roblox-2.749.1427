@@ -6,6 +6,7 @@
 #include "ephs/luau_vm.hpp"
 #include "ephs/stealth_guard.hpp"
 #include "ephs/unc_runtime.hpp"
+#include "ephs/vk_overlay_shaders.hpp"
 
 #include <cstdint>
 #include <filesystem>
@@ -280,6 +281,27 @@ int main() {
         char buf[64]{};
         CHECK(ephs::stealth::is_readable_range(buf, sizeof(buf)));
         CHECK(!ephs::stealth::is_readable_range(nullptr, 16));
+    }
+
+
+    // 8. Vulkan preTransform pixel rotation & SPIR-V 1.0 shader header invariants
+    {
+        std::vector<drawing::Vertex2D> v90{{0.0f, 0.0f, 1, 1, 1, 1}, {1920.0f, 0.0f, 1, 1, 1, 1}};
+        drawing::apply_vk_pretransform_pixels(v90, 1200.0f, 1920.0f, 90);
+        CHECK(v90[0].x == 0.0f && v90[0].y == 1920.0f);
+        CHECK(v90[1].x == 0.0f && v90[1].y == 0.0f);
+
+        std::vector<drawing::Vertex2D> v270{{0.0f, 0.0f, 1, 1, 1, 1}, {1920.0f, 1200.0f, 1, 1, 1, 1}};
+        drawing::apply_vk_pretransform_pixels(v270, 1200.0f, 1920.0f, 270);
+        CHECK(v270[0].x == 1200.0f && v270[0].y == 0.0f);
+        CHECK(v270[1].x == 0.0f && v270[1].y == 1920.0f);
+
+        CHECK(vk_shaders::kOverlayVertSpv.size() >= 32);
+        CHECK(vk_shaders::kOverlayVertSpv[0] == 0x07230203u);
+        CHECK(vk_shaders::kOverlayVertSpv[1] == 0x00010000u);
+        CHECK(vk_shaders::kOverlayFragSpv.size() >= 16);
+        CHECK(vk_shaders::kOverlayFragSpv[0] == 0x07230203u);
+        CHECK(vk_shaders::kOverlayFragSpv[1] == 0x00010000u);
     }
 
     std::cout << "EPHS host test summary: " << g_passed << " passed, " << g_failed << " failed.\n";

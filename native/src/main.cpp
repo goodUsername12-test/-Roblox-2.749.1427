@@ -63,7 +63,7 @@ void bootstrap_thread() {
             std::this_thread::sleep_for(std::chrono::milliseconds(50));
         }
     }
-    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
 #endif
     auto init_st = ephs::android::initialize_storage_paths(false);
     g_broker_ptr = std::make_unique<ephs::unc::RuntimeBroker>(init_st.resolved_root_dir);

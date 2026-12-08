@@ -3,12 +3,17 @@
 #include "ephs/arm64_hook.hpp"
 #include "ephs/delta_ui.hpp"
 #include "ephs/stealth_guard.hpp"
+#ifdef __ANDROID__
+#include "ephs/vk_overlay_shaders.hpp"
+#endif
 
 #include <algorithm>
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <cstdint>
 #include <cstring>
+#include <type_traits>
 #include <fstream>
 #include <mutex>
 #include <string>
@@ -18,6 +23,7 @@
 #ifdef __ANDROID__
 #include <EGL/egl.h>
 #include <GLES2/gl2.h>
+#include <vulkan/vulkan.h>
 #include <dlfcn.h>
 #include <jni.h>
 #ifdef EPHS_DEBUG_LOG
@@ -236,6 +242,19 @@ void elevate_lua_state(void* L, std::uint32_t identity, std::uint64_t caps) noex
     }
 }
 
+
+int load_bytecode_into_genv(void* target_L, const char* chunk, const std::string& bc) {
+    if (!target_L || !g_lua.valid) return -1;
+    g_lua.lua_getfield(target_L, kLuaRegistryIndex, "_EPHS_GENV");
+    if (g_lua.lua_type(target_L, -1) == kLuaTTable) {
+        const int rc = g_lua.luau_load_raw(target_L, chunk, bc.data(), bc.size(), -1);
+        g_lua.lua_remove(target_L, -2);
+        return rc;
+    }
+    g_lua.lua_settop(target_L, -2);
+    return g_lua.luau_load_raw(target_L, chunk, bc.data(), bc.size(), 0);
+}
+
 std::string read_lua_str(void* L, int idx) {
     if (!L || !g_lua.valid || !g_lua.lua_index2addr) return {};
     void* tv = g_lua.lua_index2addr(L, idx);
@@ -405,8 +424,7 @@ int unc_loadstring(void* L) {
         g_lua.lua_pushlstring(L, err.data(), err.size());
         return 2;
     }
-    elevate_lua_state(L, kExecutorIdentity, kExecutorCapabilities);
-    if (g_lua.luau_load_raw(L, chunk.c_str(), bc.data(), bc.size(), 0) != 0) {
+    if (load_bytecode_into_genv(L, chunk.c_str(), bc) != 0) {
         g_lua.lua_pushnil(L);
         g_lua.lua_insert(L, -2);
         return 2;
@@ -597,7 +615,7 @@ int unc_loadfile(void* L) {
         return 2;
     }
     std::string chunk = "@" + path;
-    if (g_lua.luau_load_raw(L, chunk.c_str(), bc.data(), bc.size(), 0) != 0) {
+    if (load_bytecode_into_genv(L, chunk.c_str(), bc) != 0) {
         g_lua.lua_pushnil(L);
         g_lua.lua_insert(L, -2);
         return 2;
@@ -818,9 +836,7 @@ int unc_isrenderobj(void* L) {
     return 1;
 }
 
-void set_global_and_genv(void* L, const char* name) {
-    g_lua.lua_pushvalue(L, -1);
-    g_lua.lua_setfield(L, kLuaGlobalsIndex, name);
+void set_genv_field(void* L, const char* name) {
     g_lua.lua_getfield(L, kLuaRegistryIndex, "_EPHS_GENV");
     if (g_lua.lua_type(L, -1) == kLuaTTable) {
         g_lua.lua_pushvalue(L, -2);
@@ -829,9 +845,9 @@ void set_global_and_genv(void* L, const char* name) {
     g_lua.lua_settop(L, -3);
 }
 
-void register_unc_fn(void* L, const char* name, LuaCFunction fn) {
+void register_genv_fn(void* L, const char* name, LuaCFunction fn) {
     g_lua.lua_pushcclosurek(L, fn, name, 0, nullptr);
-    set_global_and_genv(L, name);
+    set_genv_field(L, name);
 }
 
 void register_unc_environment(void* L) {
@@ -841,52 +857,69 @@ void register_unc_environment(void* L) {
     g_lua.lua_getfield(L, kLuaRegistryIndex, "_EPHS_GENV");
     if (g_lua.lua_type(L, -1) != kLuaTTable) {
         g_lua.lua_settop(L, -2);
-        g_lua.lua_createtable(L, 0, 32);
+        g_lua.lua_createtable(L, 0, 48);
+
+        // Fallback metatable { __index = kLuaGlobalsIndex } so game/workspace/task/print resolve cleanly
+        g_lua.lua_getfield(L, kLuaGlobalsIndex, "setmetatable");
+        if (g_lua.lua_type(L, -1) == kLuaTFunction) {
+            g_lua.lua_pushvalue(L, -2);
+            g_lua.lua_createtable(L, 0, 1);
+            g_lua.lua_pushvalue(L, kLuaGlobalsIndex);
+            g_lua.lua_setfield(L, -2, "__index");
+            if (safe_lua_pcall(L, 2, 1) == 0) {
+                g_lua.lua_remove(L, -2);
+            } else {
+                g_lua.lua_settop(L, -2);
+            }
+        } else {
+            g_lua.lua_settop(L, -2);
+        }
+
+        g_lua.lua_pushvalue(L, -1);
         g_lua.lua_setfield(L, kLuaRegistryIndex, "_EPHS_GENV");
-    } else {
-        g_lua.lua_settop(L, -2);
     }
+    g_lua.lua_settop(L, -2);
 
-    register_unc_fn(L, "identifyexecutor", &unc_identifyexecutor);
-    register_unc_fn(L, "getexecutorname", &unc_getexecutorname);
-    register_unc_fn(L, "checkcaller", &unc_checkcaller);
-    register_unc_fn(L, "getgenv", &unc_getgenv);
-    register_unc_fn(L, "getrenv", &unc_getrenv);
-    register_unc_fn(L, "getthreadidentity", &unc_getthreadidentity);
-    register_unc_fn(L, "setthreadidentity", &unc_setthreadidentity);
-    register_unc_fn(L, "getidentity", &unc_getthreadidentity);
-    register_unc_fn(L, "setidentity", &unc_setthreadidentity);
-    register_unc_fn(L, "loadstring", &unc_loadstring);
-    register_unc_fn(L, "setreadonly", &unc_setreadonly);
-    register_unc_fn(L, "isreadonly", &unc_isreadonly);
-    register_unc_fn(L, "getrawmetatable", &unc_getrawmetatable);
-    register_unc_fn(L, "setrawmetatable", &unc_setrawmetatable);
-    register_unc_fn(L, "cloneref", &unc_cloneref);
-    register_unc_fn(L, "gethui", &unc_gethui);
+    register_genv_fn(L, "identifyexecutor", &unc_identifyexecutor);
+    register_genv_fn(L, "getexecutorname", &unc_getexecutorname);
+    register_genv_fn(L, "checkcaller", &unc_checkcaller);
+    register_genv_fn(L, "getgenv", &unc_getgenv);
+    register_genv_fn(L, "getrenv", &unc_getrenv);
+    register_genv_fn(L, "getthreadidentity", &unc_getthreadidentity);
+    register_genv_fn(L, "setthreadidentity", &unc_setthreadidentity);
+    register_genv_fn(L, "getidentity", &unc_getthreadidentity);
+    register_genv_fn(L, "setidentity", &unc_setthreadidentity);
+    register_genv_fn(L, "loadstring", &unc_loadstring);
+    register_genv_fn(L, "setreadonly", &unc_setreadonly);
+    register_genv_fn(L, "isreadonly", &unc_isreadonly);
+    register_genv_fn(L, "getrawmetatable", &unc_getrawmetatable);
+    register_genv_fn(L, "setrawmetatable", &unc_setrawmetatable);
+    register_genv_fn(L, "cloneref", &unc_cloneref);
+    register_genv_fn(L, "gethui", &unc_gethui);
 
-    register_unc_fn(L, "readfile", &unc_readfile);
-    register_unc_fn(L, "writefile", &unc_writefile);
-    register_unc_fn(L, "appendfile", &unc_appendfile);
-    register_unc_fn(L, "isfile", &unc_isfile);
-    register_unc_fn(L, "isfolder", &unc_isfolder);
-    register_unc_fn(L, "makefolder", &unc_makefolder);
-    register_unc_fn(L, "delfile", &unc_delfile);
-    register_unc_fn(L, "delfolder", &unc_delfolder);
-    register_unc_fn(L, "listfiles", &unc_listfiles);
-    register_unc_fn(L, "loadfile", &unc_loadfile);
+    register_genv_fn(L, "readfile", &unc_readfile);
+    register_genv_fn(L, "writefile", &unc_writefile);
+    register_genv_fn(L, "appendfile", &unc_appendfile);
+    register_genv_fn(L, "isfile", &unc_isfile);
+    register_genv_fn(L, "isfolder", &unc_isfolder);
+    register_genv_fn(L, "makefolder", &unc_makefolder);
+    register_genv_fn(L, "delfile", &unc_delfile);
+    register_genv_fn(L, "delfolder", &unc_delfolder);
+    register_genv_fn(L, "listfiles", &unc_listfiles);
+    register_genv_fn(L, "loadfile", &unc_loadfile);
 
-    register_unc_fn(L, "base64_encode", &unc_b64_encode);
-    register_unc_fn(L, "base64_decode", &unc_b64_decode);
-    register_unc_fn(L, "rconsoleprint", &unc_rconsoleprint);
-    register_unc_fn(L, "rconsoleinfo", &unc_rconsoleprint);
-    register_unc_fn(L, "rconsolewarn", &unc_rconsolewarn);
-    register_unc_fn(L, "rconsoleerr", &unc_rconsoleerr);
-    register_unc_fn(L, "rconsoleclear", &unc_rconsoleclear);
-    register_unc_fn(L, "setclipboard", &unc_setclipboard);
-    register_unc_fn(L, "cleardrawcache", &unc_cleardrawcache);
-    register_unc_fn(L, "isrenderobj", &unc_isrenderobj);
+    register_genv_fn(L, "base64_encode", &unc_b64_encode);
+    register_genv_fn(L, "base64_decode", &unc_b64_decode);
+    register_genv_fn(L, "rconsoleprint", &unc_rconsoleprint);
+    register_genv_fn(L, "rconsoleinfo", &unc_rconsoleprint);
+    register_genv_fn(L, "rconsolewarn", &unc_rconsolewarn);
+    register_genv_fn(L, "rconsoleerr", &unc_rconsoleerr);
+    register_genv_fn(L, "rconsoleclear", &unc_rconsoleclear);
+    register_genv_fn(L, "setclipboard", &unc_setclipboard);
+    register_genv_fn(L, "cleardrawcache", &unc_cleardrawcache);
+    register_genv_fn(L, "isrenderobj", &unc_isrenderobj);
 
-    // crypt table
+    // crypt table (isolated in _EPHS_GENV)
     g_lua.lua_createtable(L, 0, 6);
     g_lua.lua_pushcclosurek(L, &unc_b64_encode, "crypt.base64encode", 0, nullptr);
     g_lua.lua_setfield(L, -2, "base64encode");
@@ -898,9 +931,9 @@ void register_unc_environment(void* L) {
     g_lua.lua_setfield(L, -2, "encrypt");
     g_lua.lua_pushcclosurek(L, &unc_xor_cipher, "crypt.decrypt", 0, nullptr);
     g_lua.lua_setfield(L, -2, "decrypt");
-    set_global_and_genv(L, "crypt");
+    set_genv_field(L, "crypt");
 
-    // Drawing table
+    // Drawing table (isolated in _EPHS_GENV)
     g_lua.lua_createtable(L, 0, 2);
     g_lua.lua_pushcclosurek(L, &unc_drawing_new, "Drawing.new", 0, nullptr);
     g_lua.lua_setfield(L, -2, "new");
@@ -910,35 +943,28 @@ void register_unc_environment(void* L) {
     g_lua.lua_pushnumber(L, 2.0); g_lua.lua_setfield(L, -2, "Plex");
     g_lua.lua_pushnumber(L, 3.0); g_lua.lua_setfield(L, -2, "Monospace");
     g_lua.lua_setfield(L, -2, "Fonts");
-    set_global_and_genv(L, "Drawing");
+    set_genv_field(L, "Drawing");
 
     g_lua.lua_settop(L, top);
 }
 
 int unc_register_entry(void* L) {
     if (!L || !g_lua.valid) return 0;
-    auto unlock_table = [&](int pseudo_idx, std::uintptr_t& out_tbl, std::uint8_t& out_ro) {
-        out_tbl = 0;
-        out_ro = 0;
-        if (void* tv = g_lua.lua_index2addr(L, pseudo_idx)) {
-            if (stealth::is_readable_memory(tv, 16) &&
-                *reinterpret_cast<const int*>(reinterpret_cast<std::uintptr_t>(tv) + 0x0c) == kLuaTTable) {
-                const auto tbl = *reinterpret_cast<const std::uintptr_t*>(tv);
-                if (stealth::is_readable_memory(reinterpret_cast<const void*>(tbl), config::kTableReadOnlyOffset + 1)) {
-                    auto* ro_ptr = reinterpret_cast<std::uint8_t*>(tbl + config::kTableReadOnlyOffset);
-                    out_tbl = tbl;
-                    out_ro = *ro_ptr;
-                    *ro_ptr = 0;
-                }
+    std::uintptr_t reg_tbl = 0;
+    std::uint8_t reg_ro = 0;
+    if (void* tv = g_lua.lua_index2addr(L, kLuaRegistryIndex)) {
+        if (stealth::is_readable_memory(tv, 16) &&
+            *reinterpret_cast<const int*>(reinterpret_cast<std::uintptr_t>(tv) + 0x0c) == kLuaTTable) {
+            const auto tbl = *reinterpret_cast<const std::uintptr_t*>(tv);
+            if (stealth::is_readable_memory(reinterpret_cast<const void*>(tbl), config::kTableReadOnlyOffset + 1)) {
+                auto* ro_ptr = reinterpret_cast<std::uint8_t*>(tbl + config::kTableReadOnlyOffset);
+                reg_tbl = tbl;
+                reg_ro = *ro_ptr;
+                *ro_ptr = 0;
             }
         }
-    };
-    std::uintptr_t gt_tbl = 0, reg_tbl = 0;
-    std::uint8_t gt_ro = 0, reg_ro = 0;
-    unlock_table(kLuaGlobalsIndex, gt_tbl, gt_ro);
-    unlock_table(kLuaRegistryIndex, reg_tbl, reg_ro);
+    }
     register_unc_environment(L);
-    if (gt_tbl) *reinterpret_cast<std::uint8_t*>(gt_tbl + config::kTableReadOnlyOffset) = gt_ro;
     if (reg_tbl) *reinterpret_cast<std::uint8_t*>(reg_tbl + config::kTableReadOnlyOffset) = reg_ro;
     return 0;
 }
@@ -971,7 +997,6 @@ void execute_luau_source(void* L, const std::string& name, const std::string& so
     g_in_executor_call = true;
 
     std::string chunk = "@" + name;
-    // Prefer Roblox task.spawn(child_thread) with elevated ExtraSpace so async scripts & task.wait() work
     bool spawned = false;
     g_lua.lua_getfield(L, kLuaGlobalsIndex, "task");
     if (g_lua.lua_type(L, -1) == kLuaTTable) {
@@ -981,7 +1006,7 @@ void execute_luau_source(void* L, const std::string& name, const std::string& so
             void* child_L = g_lua.lua_newthread(L);
             if (child_L) {
                 elevate_lua_state(child_L, kExecutorIdentity, kExecutorCapabilities);
-                if (g_lua.luau_load_raw(child_L, chunk.c_str(), bytecode.data(), bytecode.size(), 0) != 0) {
+                if (load_bytecode_into_genv(child_L, chunk.c_str(), bytecode) != 0) {
                     std::string err = read_lua_str(child_L, -1);
                     if (g_broker) g_broker->log("ERR", "[" + name + "] load: " + err);
                     g_lua.lua_settop(L, saved_top);
@@ -992,25 +1017,38 @@ void execute_luau_source(void* L, const std::string& name, const std::string& so
             }
         }
     }
-    if (!spawned) {
-        g_lua.lua_settop(L, saved_top);
-        elevate_lua_state(L, kExecutorIdentity, kExecutorCapabilities);
-        if (g_lua.luau_load_raw(L, chunk.c_str(), bytecode.data(), bytecode.size(), 0) != 0) {
+
+    if (spawned) {
+        if (safe_lua_pcall(L, 1, 0) != 0) {
             std::string err = read_lua_str(L, -1);
+            if (g_broker) g_broker->log("ERR", "[" + name + "] runtime: " + err);
+        } else if (g_broker) {
+            g_broker->log("INFO", "Executed '" + name + "' cleanly.");
+        }
+    } else {
+        g_lua.lua_settop(L, saved_top);
+        void* child_L = g_lua.lua_newthread(L);
+        if (!child_L) {
+            g_lua.lua_settop(L, saved_top);
+            g_in_executor_call = false;
+            return;
+        }
+        elevate_lua_state(child_L, kExecutorIdentity, kExecutorCapabilities);
+        if (load_bytecode_into_genv(child_L, chunk.c_str(), bytecode) != 0) {
+            std::string err = read_lua_str(child_L, -1);
             if (g_broker) g_broker->log("ERR", "[" + name + "] load: " + err);
             g_lua.lua_settop(L, saved_top);
             g_in_executor_call = false;
             return;
         }
+        if (safe_lua_pcall(child_L, 0, 0) != 0) {
+            std::string err = read_lua_str(child_L, -1);
+            if (g_broker) g_broker->log("ERR", "[" + name + "] runtime: " + err);
+        } else if (g_broker) {
+            g_broker->log("INFO", "Executed '" + name + "' cleanly.");
+        }
     }
 
-    const int nargs = spawned ? 1 : 0;
-    if (safe_lua_pcall(L, nargs, 0) != 0) {
-        std::string err = read_lua_str(L, -1);
-        if (g_broker) g_broker->log("ERR", "[" + name + "] runtime: " + err);
-    } else if (g_broker) {
-        g_broker->log("INFO", "Executed '" + name + "' cleanly.");
-    }
     g_lua.lua_settop(L, saved_top);
     g_in_executor_call = false;
 }
@@ -1300,18 +1338,60 @@ bool try_install_jni_input_hook() {
     return installed;
 }
 
+void build_overlay_vertices(std::vector<drawing::Vertex2D>& verts, float vw, float vh) {
+    if (!g_ui || !g_broker || vw < 64.0f || vh < 64.0f) return;
+    g_ui->set_viewport(vw, vh);
+    verts.clear();
+    verts.reserve(1024);
+
+    if (g_ui->drawing_esp_enabled()) {
+        auto objs = g_broker->drawings().snapshot_sorted();
+        for (const auto& o : objs) {
+            using namespace drawing;
+            if (o.type == PrimitiveType::Square) {
+                if (o.filled) append_filled_rect_tris(verts, o.position.x, o.position.y, o.size.x, o.size.y, o.color);
+                else append_stroked_rect_tris(verts, o.position.x, o.position.y, o.size.x, o.size.y, o.thickness, o.color);
+            } else if (o.type == PrimitiveType::Line) {
+                append_line_tris(verts, o.from.x, o.from.y, o.to.x, o.to.y, o.thickness, o.color);
+            } else if (o.type == PrimitiveType::Circle) {
+                append_circle_tris(verts, o.position.x, o.position.y, o.radius, o.num_sides, o.filled, o.thickness, o.color);
+            } else if (o.type == PrimitiveType::Triangle) {
+                append_triangle_tris(verts, o.point_a, o.point_b, o.point_c, o.filled, o.thickness, o.color);
+            } else if (o.type == PrimitiveType::Quad) {
+                append_quad_tris(verts, o.point_a, o.point_b, o.point_c, o.point_d, o.filled, o.thickness, o.color);
+            } else if (o.type == PrimitiveType::Text && !o.text.empty()) {
+                const float sc = std::max(1.0f, o.text_size / 8.0f);
+                float tx = o.position.x;
+                if (o.center_text) {
+                    tx -= (static_cast<float>(o.text.size()) * 6.0f * sc) * 0.5f;
+                }
+                if (o.outline) {
+                    ui::append_bitmap_text_tris(verts, tx + 1.0f, o.position.y + 1.0f, sc, o.outline_color, o.text);
+                }
+                ui::append_bitmap_text_tris(verts, tx, o.position.y, sc, o.color, o.text);
+            }
+        }
+    }
+
+    std::vector<drawing::DrawTextCmd> dummy_texts;
+    g_ui->build_draw_list(verts, dummy_texts, config::all_live_exec_hooks_verified());
+}
+
+void maybe_retry_input_hook() {
+    if (g_input_hook_done.load(std::memory_order_acquire)) return;
+    int tries = g_input_hook_attempts.fetch_add(1, std::memory_order_relaxed);
+    if (tries < 30 && (tries == 0 || (tries % 5 == 0))) {
+        if (try_install_jni_input_hook() && g_broker) {
+            g_broker->log("INFO", "Installed JNI NativeInputInterface touch hook.");
+        }
+    }
+}
+
 EGLBoolean hooked_egl_swap_buffers(EGLDisplay dpy, EGLSurface surf) {
     // The original EGL call is authoritative. Never convert a successful game frame
     // into EGL_FALSE because the overlay is unavailable or its context is unexpected.
     if (!g_orig_egl_swap) return EGL_FALSE;
-    if (!g_input_hook_done.load(std::memory_order_acquire)) {
-        int tries = g_input_hook_attempts.fetch_add(1, std::memory_order_relaxed);
-        if (tries < 30 && (tries == 0 || (tries % 5 == 0))) {
-            if (try_install_jni_input_hook() && g_broker) {
-                g_broker->log("INFO", "Installed JNI NativeInputInterface touch hook.");
-            }
-        }
-    }
+    maybe_retry_input_hook();
 
     if (g_ui && g_broker &&
         dpy != EGL_NO_DISPLAY && surf != EGL_NO_SURFACE &&
@@ -1323,45 +1403,932 @@ EGLBoolean hooked_egl_swap_buffers(EGLDisplay dpy, EGLSurface surf) {
             eglQuerySurface(dpy, surf, EGL_HEIGHT, &h) == EGL_TRUE &&
             w >= 64 && h >= 64) {
             g_egl_swap_seen.store(true, std::memory_order_release);
-            g_ui->set_viewport(static_cast<float>(w), static_cast<float>(h));
             std::vector<drawing::Vertex2D> verts;
-            verts.reserve(1024);
-
-            if (g_ui->drawing_esp_enabled()) {
-                auto objs = g_broker->drawings().snapshot_sorted();
-                for (const auto& o : objs) {
-                    using namespace drawing;
-                    if (o.type == PrimitiveType::Square) {
-                        if (o.filled) append_filled_rect_tris(verts, o.position.x, o.position.y, o.size.x, o.size.y, o.color);
-                        else append_stroked_rect_tris(verts, o.position.x, o.position.y, o.size.x, o.size.y, o.thickness, o.color);
-                    } else if (o.type == PrimitiveType::Line) {
-                        append_line_tris(verts, o.from.x, o.from.y, o.to.x, o.to.y, o.thickness, o.color);
-                    } else if (o.type == PrimitiveType::Circle) {
-                        append_circle_tris(verts, o.position.x, o.position.y, o.radius, o.num_sides, o.filled, o.thickness, o.color);
-                    } else if (o.type == PrimitiveType::Triangle) {
-                        append_triangle_tris(verts, o.point_a, o.point_b, o.point_c, o.filled, o.thickness, o.color);
-                    } else if (o.type == PrimitiveType::Quad) {
-                        append_quad_tris(verts, o.point_a, o.point_b, o.point_c, o.point_d, o.filled, o.thickness, o.color);
-                    } else if (o.type == PrimitiveType::Text && !o.text.empty()) {
-                        const float sc = std::max(1.0f, o.text_size / 8.0f);
-                        float tx = o.position.x;
-                        if (o.center_text) {
-                            tx -= (static_cast<float>(o.text.size()) * 6.0f * sc) * 0.5f;
-                        }
-                        if (o.outline) {
-                            ui::append_bitmap_text_tris(verts, tx + 1.0f, o.position.y + 1.0f, sc, o.outline_color, o.text);
-                        }
-                        ui::append_bitmap_text_tris(verts, tx, o.position.y, sc, o.color, o.text);
-                    }
-                }
-            }
-
-            std::vector<drawing::DrawTextCmd> dummy_texts;
-            g_ui->build_draw_list(verts, dummy_texts, config::all_live_exec_hooks_verified());
+            build_overlay_vertices(verts, static_cast<float>(w), static_cast<float>(h));
             g_gl_overlay.draw_vertices(verts, static_cast<float>(w), static_cast<float>(h));
         }
     }
     return g_orig_egl_swap ? g_orig_egl_swap(dpy, surf) : EGL_FALSE;
+}
+
+// =========================================================================
+// Vulkan 2D Overlay (for Android devices where Roblox renders with Vulkan)
+// =========================================================================
+
+using FnDlsym = void* (*)(void*, const char*);
+FnDlsym g_orig_dlsym = nullptr;
+
+PFN_vkGetInstanceProcAddr g_orig_vk_gipa = nullptr;
+PFN_vkGetDeviceProcAddr g_orig_vk_gdpa = nullptr;
+PFN_vkCreateInstance g_orig_vk_create_instance = nullptr;
+PFN_vkCreateDevice g_orig_vk_create_device = nullptr;
+PFN_vkDestroyDevice g_orig_vk_destroy_device = nullptr;
+PFN_vkCreateSwapchainKHR g_orig_vk_create_swapchain = nullptr;
+PFN_vkDestroySwapchainKHR g_orig_vk_destroy_swapchain = nullptr;
+PFN_vkQueuePresentKHR g_orig_vk_queue_present = nullptr;
+
+std::atomic<VkInstance> g_vk_instance{VK_NULL_HANDLE};
+
+struct VkDeviceFuncs {
+    VkDevice device = VK_NULL_HANDLE;
+    VkPhysicalDevice phys = VK_NULL_HANDLE;
+    VkQueue gfx_queue = VK_NULL_HANDLE;
+    std::uint32_t gfx_family = 0;
+    bool has_gfx_queue = false;
+    VkPhysicalDeviceMemoryProperties mem_props{};
+
+    PFN_vkGetDeviceProcAddr gdpa = nullptr;
+    PFN_vkGetDeviceQueue get_device_queue = nullptr;
+    PFN_vkDeviceWaitIdle device_wait_idle = nullptr;
+    PFN_vkGetSwapchainImagesKHR get_swapchain_images = nullptr;
+    PFN_vkCreateRenderPass create_render_pass = nullptr;
+    PFN_vkDestroyRenderPass destroy_render_pass = nullptr;
+    PFN_vkCreateImageView create_image_view = nullptr;
+    PFN_vkDestroyImageView destroy_image_view = nullptr;
+    PFN_vkCreateFramebuffer create_framebuffer = nullptr;
+    PFN_vkDestroyFramebuffer destroy_framebuffer = nullptr;
+    PFN_vkCreateShaderModule create_shader_module = nullptr;
+    PFN_vkDestroyShaderModule destroy_shader_module = nullptr;
+    PFN_vkCreatePipelineLayout create_pipeline_layout = nullptr;
+    PFN_vkDestroyPipelineLayout destroy_pipeline_layout = nullptr;
+    PFN_vkCreateGraphicsPipelines create_graphics_pipelines = nullptr;
+    PFN_vkDestroyPipeline destroy_pipeline = nullptr;
+    PFN_vkCreateCommandPool create_command_pool = nullptr;
+    PFN_vkDestroyCommandPool destroy_command_pool = nullptr;
+    PFN_vkAllocateCommandBuffers alloc_cmd_bufs = nullptr;
+    PFN_vkFreeCommandBuffers free_cmd_bufs = nullptr;
+    PFN_vkBeginCommandBuffer begin_cmd_buf = nullptr;
+    PFN_vkEndCommandBuffer end_cmd_buf = nullptr;
+    PFN_vkResetCommandBuffer reset_cmd_buf = nullptr;
+    PFN_vkCmdBeginRenderPass cmd_begin_render_pass = nullptr;
+    PFN_vkCmdEndRenderPass cmd_end_render_pass = nullptr;
+    PFN_vkCmdBindPipeline cmd_bind_pipeline = nullptr;
+    PFN_vkCmdSetViewport cmd_set_viewport = nullptr;
+    PFN_vkCmdSetScissor cmd_set_scissor = nullptr;
+    PFN_vkCmdPushConstants cmd_push_constants = nullptr;
+    PFN_vkCmdBindVertexBuffers cmd_bind_vertex_buffers = nullptr;
+    PFN_vkCmdDraw cmd_draw = nullptr;
+    PFN_vkCreateBuffer create_buffer = nullptr;
+    PFN_vkDestroyBuffer destroy_buffer = nullptr;
+    PFN_vkGetBufferMemoryRequirements get_buf_mem_reqs = nullptr;
+    PFN_vkAllocateMemory alloc_mem = nullptr;
+    PFN_vkFreeMemory free_mem = nullptr;
+    PFN_vkBindBufferMemory bind_buf_mem = nullptr;
+    PFN_vkMapMemory map_mem = nullptr;
+    PFN_vkUnmapMemory unmap_mem = nullptr;
+    PFN_vkCreateSemaphore create_sem = nullptr;
+    PFN_vkDestroySemaphore destroy_sem = nullptr;
+    PFN_vkCreateFence create_fence = nullptr;
+    PFN_vkDestroyFence destroy_fence = nullptr;
+    PFN_vkWaitForFences wait_fences = nullptr;
+    PFN_vkResetFences reset_fences = nullptr;
+    PFN_vkQueueSubmit queue_submit = nullptr;
+    bool resolved = false;
+};
+
+struct VkFrameRes {
+    VkImageView view = VK_NULL_HANDLE;
+    VkFramebuffer fb = VK_NULL_HANDLE;
+    VkCommandBuffer cmd = VK_NULL_HANDLE;
+    VkFence fence = VK_NULL_HANDLE;
+    VkSemaphore overlay_sem = VK_NULL_HANDLE;
+    VkBuffer vbo = VK_NULL_HANDLE;
+    VkDeviceMemory vbo_mem = VK_NULL_HANDLE;
+    std::size_t vbo_cap_bytes = 0;
+};
+
+struct VkSwapchainState {
+    VkSwapchainKHR swapchain = VK_NULL_HANDLE;
+    VkDevice device = VK_NULL_HANDLE;
+    VkFormat format = VK_FORMAT_R8G8B8A8_UNORM;
+    VkExtent2D extent{};
+    int pretransform_deg = 0;
+    bool color_attach_ok = true;
+    bool initialized = false;
+    bool disabled = false;
+
+    VkRenderPass render_pass = VK_NULL_HANDLE;
+    VkPipelineLayout pipe_layout = VK_NULL_HANDLE;
+    VkPipeline pipeline = VK_NULL_HANDLE;
+    VkShaderModule vert_mod = VK_NULL_HANDLE;
+    VkShaderModule frag_mod = VK_NULL_HANDLE;
+    VkCommandPool cmd_pool = VK_NULL_HANDLE;
+    std::vector<VkFrameRes> frames;
+};
+
+std::mutex g_vk_mu;
+std::vector<VkDeviceFuncs> g_vk_devices;
+std::vector<VkSwapchainState> g_vk_swapchains;
+
+int pretransform_to_deg(VkSurfaceTransformFlagBitsKHR tf) noexcept {
+    if (tf == VK_SURFACE_TRANSFORM_ROTATE_90_BIT_KHR) return 90;
+    if (tf == VK_SURFACE_TRANSFORM_ROTATE_180_BIT_KHR) return 180;
+    if (tf == VK_SURFACE_TRANSFORM_ROTATE_270_BIT_KHR) return 270;
+    return 0;
+}
+
+VkDeviceFuncs* find_vk_device_locked(VkDevice dev) noexcept {
+    for (auto& d : g_vk_devices) {
+        if (d.device == dev) return &d;
+    }
+    return nullptr;
+}
+
+VkSwapchainState* find_vk_swapchain_locked(VkSwapchainKHR sc) noexcept {
+    for (auto& s : g_vk_swapchains) {
+        if (s.swapchain == sc) return &s;
+    }
+    return nullptr;
+}
+
+std::uint32_t find_vk_mem_type(const VkPhysicalDeviceMemoryProperties& mp,
+                               std::uint32_t type_bits,
+                               VkMemoryPropertyFlags req) noexcept {
+    for (std::uint32_t i = 0; i < mp.memoryTypeCount; ++i) {
+        if ((type_bits & (1u << i)) != 0u && (mp.memoryTypes[i].propertyFlags & req) == req) {
+            return i;
+        }
+    }
+    return UINT32_MAX;
+}
+
+bool ensure_vk_frame_vbo(const VkDeviceFuncs& df, VkFrameRes& fr, std::size_t need_bytes) {
+    if (fr.vbo != VK_NULL_HANDLE && fr.vbo_cap_bytes >= need_bytes) return true;
+    if (fr.vbo != VK_NULL_HANDLE) {
+        df.destroy_buffer(df.device, fr.vbo, nullptr);
+        fr.vbo = VK_NULL_HANDLE;
+    }
+    if (fr.vbo_mem != VK_NULL_HANDLE) {
+        df.free_mem(df.device, fr.vbo_mem, nullptr);
+        fr.vbo_mem = VK_NULL_HANDLE;
+    }
+    fr.vbo_cap_bytes = 0;
+
+    std::size_t alloc_sz = std::max<std::size_t>(need_bytes, 256u * 1024u);
+    VkBufferCreateInfo bci{};
+    bci.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+    bci.size = static_cast<VkDeviceSize>(alloc_sz);
+    bci.usage = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT;
+    bci.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    if (df.create_buffer(df.device, &bci, nullptr, &fr.vbo) != VK_SUCCESS) return false;
+
+    VkMemoryRequirements mr{};
+    df.get_buf_mem_reqs(df.device, fr.vbo, &mr);
+    std::uint32_t mt = find_vk_mem_type(
+        df.mem_props, mr.memoryTypeBits,
+        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+    if (mt == UINT32_MAX) {
+        df.destroy_buffer(df.device, fr.vbo, nullptr);
+        fr.vbo = VK_NULL_HANDLE;
+        return false;
+    }
+    VkMemoryAllocateInfo mai{};
+    mai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+    mai.allocationSize = mr.size;
+    mai.memoryTypeIndex = mt;
+    if (df.alloc_mem(df.device, &mai, nullptr, &fr.vbo_mem) != VK_SUCCESS) {
+        df.destroy_buffer(df.device, fr.vbo, nullptr);
+        fr.vbo = VK_NULL_HANDLE;
+        return false;
+    }
+    if (df.bind_buf_mem(df.device, fr.vbo, fr.vbo_mem, 0) != VK_SUCCESS) {
+        df.destroy_buffer(df.device, fr.vbo, nullptr);
+        df.free_mem(df.device, fr.vbo_mem, nullptr);
+        fr.vbo = VK_NULL_HANDLE;
+        fr.vbo_mem = VK_NULL_HANDLE;
+        return false;
+    }
+    fr.vbo_cap_bytes = alloc_sz;
+    return true;
+}
+
+void destroy_vk_swapchain_resources(const VkDeviceFuncs* df, VkSwapchainState& st) {
+    if (!df || df->device == VK_NULL_HANDLE) {
+        st.frames.clear();
+        st.initialized = false;
+        return;
+    }
+    if (df->device_wait_idle) df->device_wait_idle(df->device);
+    for (auto& fr : st.frames) {
+        if (fr.vbo != VK_NULL_HANDLE && df->destroy_buffer) df->destroy_buffer(df->device, fr.vbo, nullptr);
+        if (fr.vbo_mem != VK_NULL_HANDLE && df->free_mem) df->free_mem(df->device, fr.vbo_mem, nullptr);
+        if (fr.overlay_sem != VK_NULL_HANDLE && df->destroy_sem) df->destroy_sem(df->device, fr.overlay_sem, nullptr);
+        if (fr.fence != VK_NULL_HANDLE && df->destroy_fence) df->destroy_fence(df->device, fr.fence, nullptr);
+        if (fr.fb != VK_NULL_HANDLE && df->destroy_framebuffer) df->destroy_framebuffer(df->device, fr.fb, nullptr);
+        if (fr.view != VK_NULL_HANDLE && df->destroy_image_view) df->destroy_image_view(df->device, fr.view, nullptr);
+    }
+    st.frames.clear();
+    if (st.cmd_pool != VK_NULL_HANDLE && df->destroy_command_pool) {
+        df->destroy_command_pool(df->device, st.cmd_pool, nullptr);
+        st.cmd_pool = VK_NULL_HANDLE;
+    }
+    if (st.pipeline != VK_NULL_HANDLE && df->destroy_pipeline) {
+        df->destroy_pipeline(df->device, st.pipeline, nullptr);
+        st.pipeline = VK_NULL_HANDLE;
+    }
+    if (st.pipe_layout != VK_NULL_HANDLE && df->destroy_pipeline_layout) {
+        df->destroy_pipeline_layout(df->device, st.pipe_layout, nullptr);
+        st.pipe_layout = VK_NULL_HANDLE;
+    }
+    if (st.vert_mod != VK_NULL_HANDLE && df->destroy_shader_module) {
+        df->destroy_shader_module(df->device, st.vert_mod, nullptr);
+        st.vert_mod = VK_NULL_HANDLE;
+    }
+    if (st.frag_mod != VK_NULL_HANDLE && df->destroy_shader_module) {
+        df->destroy_shader_module(df->device, st.frag_mod, nullptr);
+        st.frag_mod = VK_NULL_HANDLE;
+    }
+    if (st.render_pass != VK_NULL_HANDLE && df->destroy_render_pass) {
+        df->destroy_render_pass(df->device, st.render_pass, nullptr);
+        st.render_pass = VK_NULL_HANDLE;
+    }
+    st.initialized = false;
+}
+
+bool init_vk_swapchain_resources(const VkDeviceFuncs& df, VkSwapchainState& st) {
+    if (st.initialized) return !st.disabled;
+    if (st.disabled || !df.resolved || !df.has_gfx_queue || !st.color_attach_ok ||
+        st.extent.width < 64 || st.extent.height < 64) {
+        st.disabled = true;
+        return false;
+    }
+
+    std::uint32_t img_count = 0;
+    if (df.get_swapchain_images(df.device, st.swapchain, &img_count, nullptr) != VK_SUCCESS || img_count == 0 || img_count > 16) {
+        st.disabled = true;
+        return false;
+    }
+    std::vector<VkImage> images(img_count);
+    if (df.get_swapchain_images(df.device, st.swapchain, &img_count, images.data()) != VK_SUCCESS) {
+        st.disabled = true;
+        return false;
+    }
+
+    VkAttachmentDescription att{};
+    att.format = st.format;
+    att.samples = VK_SAMPLE_COUNT_1_BIT;
+    att.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+    att.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    att.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+    att.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+    att.initialLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+    att.finalLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+
+    VkAttachmentReference color_ref{0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL};
+    VkSubpassDescription sub{};
+    sub.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
+    sub.colorAttachmentCount = 1;
+    sub.pColorAttachments = &color_ref;
+
+    VkSubpassDependency deps[2]{};
+    deps[0].srcSubpass = VK_SUBPASS_EXTERNAL;
+    deps[0].dstSubpass = 0;
+    deps[0].srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+    deps[0].dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+    deps[0].srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+    deps[0].dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+
+    deps[1].srcSubpass = 0;
+    deps[1].dstSubpass = VK_SUBPASS_EXTERNAL;
+    deps[1].srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+    deps[1].dstStageMask = VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT;
+    deps[1].srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+    deps[1].dstAccessMask = 0;
+
+    VkRenderPassCreateInfo rp_ci{};
+    rp_ci.sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO;
+    rp_ci.attachmentCount = 1;
+    rp_ci.pAttachments = &att;
+    rp_ci.subpassCount = 1;
+    rp_ci.pSubpasses = &sub;
+    rp_ci.dependencyCount = 2;
+    rp_ci.pDependencies = deps;
+    if (df.create_render_pass(df.device, &rp_ci, nullptr, &st.render_pass) != VK_SUCCESS) {
+        destroy_vk_swapchain_resources(&df, st);
+        st.disabled = true;
+        return false;
+    }
+
+    VkShaderModuleCreateInfo vs_ci{};
+    vs_ci.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
+    vs_ci.codeSize = vk_shaders::kOverlayVertSpv.size() * sizeof(std::uint32_t);
+    vs_ci.pCode = vk_shaders::kOverlayVertSpv.data();
+    VkShaderModuleCreateInfo fs_ci{};
+    fs_ci.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
+    fs_ci.codeSize = vk_shaders::kOverlayFragSpv.size() * sizeof(std::uint32_t);
+    fs_ci.pCode = vk_shaders::kOverlayFragSpv.data();
+    if (df.create_shader_module(df.device, &vs_ci, nullptr, &st.vert_mod) != VK_SUCCESS ||
+        df.create_shader_module(df.device, &fs_ci, nullptr, &st.frag_mod) != VK_SUCCESS) {
+        destroy_vk_swapchain_resources(&df, st);
+        st.disabled = true;
+        return false;
+    }
+
+    VkPushConstantRange pcr{};
+    pcr.stageFlags = VK_SHADER_STAGE_VERTEX_BIT;
+    pcr.offset = 0;
+    pcr.size = sizeof(float) * 2;
+    VkPipelineLayoutCreateInfo pl_ci{};
+    pl_ci.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
+    pl_ci.pushConstantRangeCount = 1;
+    pl_ci.pPushConstantRanges = &pcr;
+    if (df.create_pipeline_layout(df.device, &pl_ci, nullptr, &st.pipe_layout) != VK_SUCCESS) {
+        destroy_vk_swapchain_resources(&df, st);
+        st.disabled = true;
+        return false;
+    }
+
+    VkPipelineShaderStageCreateInfo stages[2]{};
+    stages[0].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+    stages[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
+    stages[0].module = st.vert_mod;
+    stages[0].pName = "main";
+    stages[1].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+    stages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
+    stages[1].module = st.frag_mod;
+    stages[1].pName = "main";
+
+    VkVertexInputBindingDescription bind{};
+    bind.binding = 0;
+    bind.stride = sizeof(drawing::Vertex2D);
+    bind.inputRate = VK_VERTEX_INPUT_RATE_VERTEX;
+    VkVertexInputAttributeDescription attrs[2]{};
+    attrs[0].location = 0;
+    attrs[0].binding = 0;
+    attrs[0].format = VK_FORMAT_R32G32_SFLOAT;
+    attrs[0].offset = 0;
+    attrs[1].location = 1;
+    attrs[1].binding = 0;
+    attrs[1].format = VK_FORMAT_R32G32B32A32_SFLOAT;
+    attrs[1].offset = sizeof(float) * 2;
+
+    VkPipelineVertexInputStateCreateInfo vi{};
+    vi.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
+    vi.vertexBindingDescriptionCount = 1;
+    vi.pVertexBindingDescriptions = &bind;
+    vi.vertexAttributeDescriptionCount = 2;
+    vi.pVertexAttributeDescriptions = attrs;
+
+    VkPipelineInputAssemblyStateCreateInfo ia{};
+    ia.sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO;
+    ia.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+
+    VkPipelineViewportStateCreateInfo vp_st{};
+    vp_st.sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO;
+    vp_st.viewportCount = 1;
+    vp_st.scissorCount = 1;
+
+    VkPipelineRasterizationStateCreateInfo rs{};
+    rs.sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO;
+    rs.polygonMode = VK_POLYGON_MODE_FILL;
+    rs.cullMode = VK_CULL_MODE_NONE;
+    rs.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
+    rs.lineWidth = 1.0f;
+
+    VkPipelineMultisampleStateCreateInfo ms{};
+    ms.sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO;
+    ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+
+    VkPipelineColorBlendAttachmentState cba{};
+    cba.blendEnable = VK_TRUE;
+    cba.srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
+    cba.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+    cba.colorBlendOp = VK_BLEND_OP_ADD;
+    cba.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+    cba.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+    cba.alphaBlendOp = VK_BLEND_OP_ADD;
+    cba.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
+                         VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
+
+    VkPipelineColorBlendStateCreateInfo cb{};
+    cb.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO;
+    cb.attachmentCount = 1;
+    cb.pAttachments = &cba;
+
+    VkDynamicState dyn_states[2] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
+    VkPipelineDynamicStateCreateInfo dyn{};
+    dyn.sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO;
+    dyn.dynamicStateCount = 2;
+    dyn.pDynamicStates = dyn_states;
+
+    VkGraphicsPipelineCreateInfo gp_ci{};
+    gp_ci.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
+    gp_ci.stageCount = 2;
+    gp_ci.pStages = stages;
+    gp_ci.pVertexInputState = &vi;
+    gp_ci.pInputAssemblyState = &ia;
+    gp_ci.pViewportState = &vp_st;
+    gp_ci.pRasterizationState = &rs;
+    gp_ci.pMultisampleState = &ms;
+    gp_ci.pColorBlendState = &cb;
+    gp_ci.pDynamicState = &dyn;
+    gp_ci.layout = st.pipe_layout;
+    gp_ci.renderPass = st.render_pass;
+    gp_ci.subpass = 0;
+
+    if (df.create_graphics_pipelines(df.device, VK_NULL_HANDLE, 1, &gp_ci, nullptr, &st.pipeline) != VK_SUCCESS) {
+        destroy_vk_swapchain_resources(&df, st);
+        st.disabled = true;
+        return false;
+    }
+
+    VkCommandPoolCreateInfo cp_ci{};
+    cp_ci.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
+    cp_ci.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
+    cp_ci.queueFamilyIndex = df.gfx_family;
+    if (df.create_command_pool(df.device, &cp_ci, nullptr, &st.cmd_pool) != VK_SUCCESS) {
+        destroy_vk_swapchain_resources(&df, st);
+        st.disabled = true;
+        return false;
+    }
+
+    st.frames.resize(img_count);
+    std::vector<VkCommandBuffer> cmds(img_count, VK_NULL_HANDLE);
+    VkCommandBufferAllocateInfo cb_ai{};
+    cb_ai.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+    cb_ai.commandPool = st.cmd_pool;
+    cb_ai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+    cb_ai.commandBufferCount = img_count;
+    if (df.alloc_cmd_bufs(df.device, &cb_ai, cmds.data()) != VK_SUCCESS) {
+        destroy_vk_swapchain_resources(&df, st);
+        st.disabled = true;
+        return false;
+    }
+
+    for (std::uint32_t i = 0; i < img_count; ++i) {
+        auto& fr = st.frames[i];
+        fr.cmd = cmds[i];
+
+        VkImageViewCreateInfo iv_ci{};
+        iv_ci.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+        iv_ci.image = images[i];
+        iv_ci.viewType = VK_IMAGE_VIEW_TYPE_2D;
+        iv_ci.format = st.format;
+        iv_ci.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+        iv_ci.subresourceRange.baseMipLevel = 0;
+        iv_ci.subresourceRange.levelCount = 1;
+        iv_ci.subresourceRange.baseArrayLayer = 0;
+        iv_ci.subresourceRange.layerCount = 1;
+        if (df.create_image_view(df.device, &iv_ci, nullptr, &fr.view) != VK_SUCCESS) {
+            destroy_vk_swapchain_resources(&df, st);
+            st.disabled = true;
+            return false;
+        }
+
+        VkFramebufferCreateInfo fb_ci{};
+        fb_ci.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
+        fb_ci.renderPass = st.render_pass;
+        fb_ci.attachmentCount = 1;
+        fb_ci.pAttachments = &fr.view;
+        fb_ci.width = st.extent.width;
+        fb_ci.height = st.extent.height;
+        fb_ci.layers = 1;
+        if (df.create_framebuffer(df.device, &fb_ci, nullptr, &fr.fb) != VK_SUCCESS) {
+            destroy_vk_swapchain_resources(&df, st);
+            st.disabled = true;
+            return false;
+        }
+
+        VkFenceCreateInfo f_ci{};
+        f_ci.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
+        f_ci.flags = VK_FENCE_CREATE_SIGNALED_BIT;
+        VkSemaphoreCreateInfo s_ci{};
+        s_ci.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
+        if (df.create_fence(df.device, &f_ci, nullptr, &fr.fence) != VK_SUCCESS ||
+            df.create_sem(df.device, &s_ci, nullptr, &fr.overlay_sem) != VK_SUCCESS) {
+            destroy_vk_swapchain_resources(&df, st);
+            st.disabled = true;
+            return false;
+        }
+    }
+
+    st.initialized = true;
+    return true;
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL hooked_vk_create_instance(
+    const VkInstanceCreateInfo* pCreateInfo,
+    const VkAllocationCallbacks* pAllocator,
+    VkInstance* pInstance) {
+    if (!g_orig_vk_create_instance && g_orig_vk_gipa) {
+        g_orig_vk_create_instance = reinterpret_cast<PFN_vkCreateInstance>(
+            g_orig_vk_gipa(VK_NULL_HANDLE, "vkCreateInstance"));
+    }
+    if (!g_orig_vk_create_instance) return VK_ERROR_INITIALIZATION_FAILED;
+    VkResult res = g_orig_vk_create_instance(pCreateInfo, pAllocator, pInstance);
+    if (res == VK_SUCCESS && pInstance && *pInstance != VK_NULL_HANDLE) {
+        g_vk_instance.store(*pInstance, std::memory_order_release);
+    }
+    return res;
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL hooked_vk_create_device(
+    VkPhysicalDevice physicalDevice,
+    const VkDeviceCreateInfo* pCreateInfo,
+    const VkAllocationCallbacks* pAllocator,
+    VkDevice* pDevice) {
+    if (!g_orig_vk_create_device && g_orig_vk_gipa) {
+        g_orig_vk_create_device = reinterpret_cast<PFN_vkCreateDevice>(
+            g_orig_vk_gipa(g_vk_instance.load(std::memory_order_acquire), "vkCreateDevice"));
+    }
+    if (!g_orig_vk_create_device) return VK_ERROR_INITIALIZATION_FAILED;
+    VkResult res = g_orig_vk_create_device(physicalDevice, pCreateInfo, pAllocator, pDevice);
+    if (res != VK_SUCCESS || !pDevice || *pDevice == VK_NULL_HANDLE) return res;
+
+    VkDeviceFuncs df{};
+    df.device = *pDevice;
+    df.phys = physicalDevice;
+
+    VkInstance inst = g_vk_instance.load(std::memory_order_acquire);
+    if (!g_orig_vk_gdpa && g_orig_vk_gipa && inst != VK_NULL_HANDLE) {
+        g_orig_vk_gdpa = reinterpret_cast<PFN_vkGetDeviceProcAddr>(
+            g_orig_vk_gipa(inst, "vkGetDeviceProcAddr"));
+    }
+    df.gdpa = g_orig_vk_gdpa;
+
+    if (g_orig_vk_gipa && inst != VK_NULL_HANDLE) {
+        auto get_mem_props = reinterpret_cast<PFN_vkGetPhysicalDeviceMemoryProperties>(
+            g_orig_vk_gipa(inst, "vkGetPhysicalDeviceMemoryProperties"));
+        if (get_mem_props) get_mem_props(physicalDevice, &df.mem_props);
+
+        auto get_q_props = reinterpret_cast<PFN_vkGetPhysicalDeviceQueueFamilyProperties>(
+            g_orig_vk_gipa(inst, "vkGetPhysicalDeviceQueueFamilyProperties"));
+        if (get_q_props && pCreateInfo && pCreateInfo->queueCreateInfoCount > 0 && pCreateInfo->pQueueCreateInfos) {
+            std::uint32_t qf_count = 0;
+            get_q_props(physicalDevice, &qf_count, nullptr);
+            if (qf_count > 0 && qf_count <= 64) {
+                std::vector<VkQueueFamilyProperties> qf(qf_count);
+                get_q_props(physicalDevice, &qf_count, qf.data());
+                for (std::uint32_t i = 0; i < pCreateInfo->queueCreateInfoCount; ++i) {
+                    const std::uint32_t fam = pCreateInfo->pQueueCreateInfos[i].queueFamilyIndex;
+                    if (fam < qf_count && (qf[fam].queueFlags & VK_QUEUE_GRAPHICS_BIT) != 0) {
+                        df.gfx_family = fam;
+                        df.has_gfx_queue = true;
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    if (df.gdpa) {
+        auto load_dev = [&](auto& fn, const char* nm) {
+            fn = reinterpret_cast<std::decay_t<decltype(fn)>>(df.gdpa(df.device, nm));
+        };
+        load_dev(df.get_device_queue, "vkGetDeviceQueue");
+        load_dev(df.device_wait_idle, "vkDeviceWaitIdle");
+        load_dev(df.get_swapchain_images, "vkGetSwapchainImagesKHR");
+        load_dev(df.create_render_pass, "vkCreateRenderPass");
+        load_dev(df.destroy_render_pass, "vkDestroyRenderPass");
+        load_dev(df.create_image_view, "vkCreateImageView");
+        load_dev(df.destroy_image_view, "vkDestroyImageView");
+        load_dev(df.create_framebuffer, "vkCreateFramebuffer");
+        load_dev(df.destroy_framebuffer, "vkDestroyFramebuffer");
+        load_dev(df.create_shader_module, "vkCreateShaderModule");
+        load_dev(df.destroy_shader_module, "vkDestroyShaderModule");
+        load_dev(df.create_pipeline_layout, "vkCreatePipelineLayout");
+        load_dev(df.destroy_pipeline_layout, "vkDestroyPipelineLayout");
+        load_dev(df.create_graphics_pipelines, "vkCreateGraphicsPipelines");
+        load_dev(df.destroy_pipeline, "vkDestroyPipeline");
+        load_dev(df.create_command_pool, "vkCreateCommandPool");
+        load_dev(df.destroy_command_pool, "vkDestroyCommandPool");
+        load_dev(df.alloc_cmd_bufs, "vkAllocateCommandBuffers");
+        load_dev(df.free_cmd_bufs, "vkFreeCommandBuffers");
+        load_dev(df.begin_cmd_buf, "vkBeginCommandBuffer");
+        load_dev(df.end_cmd_buf, "vkEndCommandBuffer");
+        load_dev(df.reset_cmd_buf, "vkResetCommandBuffer");
+        load_dev(df.cmd_begin_render_pass, "vkCmdBeginRenderPass");
+        load_dev(df.cmd_end_render_pass, "vkCmdEndRenderPass");
+        load_dev(df.cmd_bind_pipeline, "vkCmdBindPipeline");
+        load_dev(df.cmd_set_viewport, "vkCmdSetViewport");
+        load_dev(df.cmd_set_scissor, "vkCmdSetScissor");
+        load_dev(df.cmd_push_constants, "vkCmdPushConstants");
+        load_dev(df.cmd_bind_vertex_buffers, "vkCmdBindVertexBuffers");
+        load_dev(df.cmd_draw, "vkCmdDraw");
+        load_dev(df.create_buffer, "vkCreateBuffer");
+        load_dev(df.destroy_buffer, "vkDestroyBuffer");
+        load_dev(df.get_buf_mem_reqs, "vkGetBufferMemoryRequirements");
+        load_dev(df.alloc_mem, "vkAllocateMemory");
+        load_dev(df.free_mem, "vkFreeMemory");
+        load_dev(df.bind_buf_mem, "vkBindBufferMemory");
+        load_dev(df.map_mem, "vkMapMemory");
+        load_dev(df.unmap_mem, "vkUnmapMemory");
+        load_dev(df.create_sem, "vkCreateSemaphore");
+        load_dev(df.destroy_sem, "vkDestroySemaphore");
+        load_dev(df.create_fence, "vkCreateFence");
+        load_dev(df.destroy_fence, "vkDestroyFence");
+        load_dev(df.wait_fences, "vkWaitForFences");
+        load_dev(df.reset_fences, "vkResetFences");
+        load_dev(df.queue_submit, "vkQueueSubmit");
+
+        if (df.has_gfx_queue && df.get_device_queue) {
+            df.get_device_queue(df.device, df.gfx_family, 0, &df.gfx_queue);
+            if (df.gfx_queue == VK_NULL_HANDLE) df.has_gfx_queue = false;
+        }
+        df.resolved = df.get_swapchain_images && df.create_render_pass && df.create_image_view &&
+                      df.create_framebuffer && df.create_shader_module && df.create_pipeline_layout &&
+                      df.create_graphics_pipelines && df.create_command_pool && df.alloc_cmd_bufs &&
+                      df.begin_cmd_buf && df.end_cmd_buf && df.reset_cmd_buf &&
+                      df.cmd_begin_render_pass && df.cmd_end_render_pass && df.cmd_bind_pipeline &&
+                      df.cmd_set_viewport && df.cmd_set_scissor && df.cmd_push_constants &&
+                      df.cmd_bind_vertex_buffers && df.cmd_draw && df.create_buffer &&
+                      df.get_buf_mem_reqs && df.alloc_mem && df.bind_buf_mem &&
+                      df.map_mem && df.unmap_mem && df.create_sem && df.create_fence &&
+                      df.wait_fences && df.reset_fences && df.queue_submit;
+    }
+
+    std::lock_guard<std::mutex> vk_lk(g_vk_mu);
+    g_vk_devices.push_back(std::move(df));
+    return res;
+}
+
+VKAPI_ATTR void VKAPI_CALL hooked_vk_destroy_device(VkDevice device, const VkAllocationCallbacks* pAllocator) {
+    {
+        std::lock_guard<std::mutex> vk_lk(g_vk_mu);
+        VkDeviceFuncs* df = find_vk_device_locked(device);
+        for (auto it = g_vk_swapchains.begin(); it != g_vk_swapchains.end();) {
+            if (it->device == device) {
+                destroy_vk_swapchain_resources(df, *it);
+                it = g_vk_swapchains.erase(it);
+            } else {
+                ++it;
+            }
+        }
+        g_vk_devices.erase(
+            std::remove_if(g_vk_devices.begin(), g_vk_devices.end(),
+                           [device](const VkDeviceFuncs& d) { return d.device == device; }),
+            g_vk_devices.end());
+    }
+    PFN_vkDestroyDevice orig = g_orig_vk_destroy_device;
+    if (!orig && g_orig_vk_gdpa && device != VK_NULL_HANDLE) {
+        orig = reinterpret_cast<PFN_vkDestroyDevice>(g_orig_vk_gdpa(device, "vkDestroyDevice"));
+    }
+    if (orig) orig(device, pAllocator);
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL hooked_vk_create_swapchain(
+    VkDevice device,
+    const VkSwapchainCreateInfoKHR* pCreateInfo,
+    const VkAllocationCallbacks* pAllocator,
+    VkSwapchainKHR* pSwapchain) {
+    PFN_vkCreateSwapchainKHR orig = g_orig_vk_create_swapchain;
+    if (!orig && g_orig_vk_gdpa && device != VK_NULL_HANDLE) {
+        orig = reinterpret_cast<PFN_vkCreateSwapchainKHR>(g_orig_vk_gdpa(device, "vkCreateSwapchainKHR"));
+    }
+    if (!orig) return VK_ERROR_INITIALIZATION_FAILED;
+    VkResult res = orig(device, pCreateInfo, pAllocator, pSwapchain);
+    if (res == VK_SUCCESS && pSwapchain && *pSwapchain != VK_NULL_HANDLE && pCreateInfo) {
+        VkSwapchainState st{};
+        st.swapchain = *pSwapchain;
+        st.device = device;
+        st.format = pCreateInfo->imageFormat;
+        st.extent = pCreateInfo->imageExtent;
+        st.pretransform_deg = pretransform_to_deg(pCreateInfo->preTransform);
+        st.color_attach_ok = (pCreateInfo->imageUsage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT) != 0;
+
+        std::lock_guard<std::mutex> vk_lk(g_vk_mu);
+        g_vk_swapchains.push_back(std::move(st));
+    }
+    return res;
+}
+
+VKAPI_ATTR void VKAPI_CALL hooked_vk_destroy_swapchain(
+    VkDevice device,
+    VkSwapchainKHR swapchain,
+    const VkAllocationCallbacks* pAllocator) {
+    {
+        std::lock_guard<std::mutex> vk_lk(g_vk_mu);
+        VkDeviceFuncs* df = find_vk_device_locked(device);
+        for (auto it = g_vk_swapchains.begin(); it != g_vk_swapchains.end(); ++it) {
+            if (it->swapchain == swapchain) {
+                destroy_vk_swapchain_resources(df, *it);
+                g_vk_swapchains.erase(it);
+                break;
+            }
+        }
+    }
+    PFN_vkDestroySwapchainKHR orig = g_orig_vk_destroy_swapchain;
+    if (!orig && g_orig_vk_gdpa && device != VK_NULL_HANDLE) {
+        orig = reinterpret_cast<PFN_vkDestroySwapchainKHR>(g_orig_vk_gdpa(device, "vkDestroySwapchainKHR"));
+    }
+    if (orig) orig(device, swapchain, pAllocator);
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL hooked_vk_queue_present(
+    VkQueue queue,
+    const VkPresentInfoKHR* pPresentInfo) {
+    maybe_retry_input_hook();
+    if (!g_orig_vk_queue_present) return VK_ERROR_DEVICE_LOST;
+    if (!pPresentInfo || pPresentInfo->swapchainCount != 1 || !pPresentInfo->pSwapchains || !pPresentInfo->pImageIndices) {
+        return g_orig_vk_queue_present(queue, pPresentInfo);
+    }
+
+    VkSemaphore overlay_wait_sem = VK_NULL_HANDLE;
+    bool submitted_overlay = false;
+    {
+        std::lock_guard<std::mutex> vk_lk(g_vk_mu);
+        VkSwapchainState* st = find_vk_swapchain_locked(pPresentInfo->pSwapchains[0]);
+        VkDeviceFuncs* df = st ? find_vk_device_locked(st->device) : nullptr;
+        if (st && df && init_vk_swapchain_resources(*df, *st)) {
+            const std::uint32_t img_idx = pPresentInfo->pImageIndices[0];
+            if (img_idx < st->frames.size()) {
+                const bool swapped_wh = (st->pretransform_deg == 90 || st->pretransform_deg == 270);
+                const float logical_w = static_cast<float>(swapped_wh ? st->extent.height : st->extent.width);
+                const float logical_h = static_cast<float>(swapped_wh ? st->extent.width : st->extent.height);
+                std::vector<drawing::Vertex2D> verts;
+                build_overlay_vertices(verts, logical_w, logical_h);
+                if (!verts.empty()) {
+                    drawing::apply_vk_pretransform_pixels(
+                        verts, static_cast<float>(st->extent.width), static_cast<float>(st->extent.height),
+                        st->pretransform_deg);
+                    auto& fr = st->frames[img_idx];
+                    const std::size_t vbytes = verts.size() * sizeof(drawing::Vertex2D);
+                    if (df->wait_fences(df->device, 1, &fr.fence, VK_TRUE, UINT64_MAX) == VK_SUCCESS &&
+                        ensure_vk_frame_vbo(*df, fr, vbytes)) {
+                        void* mapped = nullptr;
+                        if (df->map_mem(df->device, fr.vbo_mem, 0, static_cast<VkDeviceSize>(vbytes), 0, &mapped) == VK_SUCCESS && mapped) {
+                            std::memcpy(mapped, verts.data(), vbytes);
+                            df->unmap_mem(df->device, fr.vbo_mem);
+
+                            df->reset_fences(df->device, 1, &fr.fence);
+                            df->reset_cmd_buf(fr.cmd, 0);
+
+                            VkCommandBufferBeginInfo bi{};
+                            bi.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+                            bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+                            if (df->begin_cmd_buf(fr.cmd, &bi) == VK_SUCCESS) {
+                                VkRenderPassBeginInfo rbi{};
+                                rbi.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
+                                rbi.renderPass = st->render_pass;
+                                rbi.framebuffer = fr.fb;
+                                rbi.renderArea.offset = {0, 0};
+                                rbi.renderArea.extent = st->extent;
+                                df->cmd_begin_render_pass(fr.cmd, &rbi, VK_SUBPASS_CONTENTS_INLINE);
+
+                                df->cmd_bind_pipeline(fr.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, st->pipeline);
+                                VkViewport vp{};
+                                vp.x = 0.0f;
+                                vp.y = 0.0f;
+                                vp.width = static_cast<float>(st->extent.width);
+                                vp.height = static_cast<float>(st->extent.height);
+                                vp.minDepth = 0.0f;
+                                vp.maxDepth = 1.0f;
+                                df->cmd_set_viewport(fr.cmd, 0, 1, &vp);
+
+                                VkRect2D sc{};
+                                sc.offset = {0, 0};
+                                sc.extent = st->extent;
+                                df->cmd_set_scissor(fr.cmd, 0, 1, &sc);
+
+                                const float pc_vp[2] = {vp.width, vp.height};
+                                df->cmd_push_constants(fr.cmd, st->pipe_layout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(pc_vp), pc_vp);
+
+                                VkDeviceSize voff = 0;
+                                df->cmd_bind_vertex_buffers(fr.cmd, 0, 1, &fr.vbo, &voff);
+                                df->cmd_draw(fr.cmd, static_cast<std::uint32_t>(verts.size()), 1, 0, 0);
+                                df->cmd_end_render_pass(fr.cmd);
+
+                                if (df->end_cmd_buf(fr.cmd) == VK_SUCCESS) {
+                                    std::vector<VkPipelineStageFlags> wait_stages(
+                                        pPresentInfo->waitSemaphoreCount,
+                                        VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
+                                    VkSubmitInfo si{};
+                                    si.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+                                    si.waitSemaphoreCount = pPresentInfo->waitSemaphoreCount;
+                                    si.pWaitSemaphores = pPresentInfo->pWaitSemaphores;
+                                    si.pWaitDstStageMask = wait_stages.empty() ? nullptr : wait_stages.data();
+                                    si.commandBufferCount = 1;
+                                    si.pCommandBuffers = &fr.cmd;
+                                    si.signalSemaphoreCount = 1;
+                                    si.pSignalSemaphores = &fr.overlay_sem;
+                                    VkQueue sub_q = df->gfx_queue ? df->gfx_queue : queue;
+                                    if (df->queue_submit(sub_q, 1, &si, fr.fence) == VK_SUCCESS) {
+                                        overlay_wait_sem = fr.overlay_sem;
+                                        submitted_overlay = true;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (submitted_overlay && overlay_wait_sem != VK_NULL_HANDLE) {
+        VkPresentInfoKHR mod_pi = *pPresentInfo;
+        mod_pi.waitSemaphoreCount = 1;
+        mod_pi.pWaitSemaphores = &overlay_wait_sem;
+        return g_orig_vk_queue_present(queue, &mod_pi);
+    }
+    return g_orig_vk_queue_present(queue, pPresentInfo);
+}
+
+VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL hooked_vk_get_device_proc_addr(VkDevice device, const char* pName);
+
+VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL hooked_vk_get_instance_proc_addr(VkInstance instance, const char* pName) {
+    if (instance != VK_NULL_HANDLE) {
+        VkInstance expected = VK_NULL_HANDLE;
+        g_vk_instance.compare_exchange_strong(expected, instance, std::memory_order_acq_rel);
+    }
+    if (!g_orig_vk_gipa || !pName) return nullptr;
+    PFN_vkVoidFunction fn = g_orig_vk_gipa(instance, pName);
+    if (!fn) return nullptr;
+    if (std::strcmp(pName, "vkCreateInstance") == 0) {
+        g_orig_vk_create_instance = reinterpret_cast<PFN_vkCreateInstance>(fn);
+        return reinterpret_cast<PFN_vkVoidFunction>(&hooked_vk_create_instance);
+    }
+    if (std::strcmp(pName, "vkCreateDevice") == 0) {
+        g_orig_vk_create_device = reinterpret_cast<PFN_vkCreateDevice>(fn);
+        return reinterpret_cast<PFN_vkVoidFunction>(&hooked_vk_create_device);
+    }
+    if (std::strcmp(pName, "vkDestroyDevice") == 0) {
+        g_orig_vk_destroy_device = reinterpret_cast<PFN_vkDestroyDevice>(fn);
+        return reinterpret_cast<PFN_vkVoidFunction>(&hooked_vk_destroy_device);
+    }
+    if (std::strcmp(pName, "vkGetDeviceProcAddr") == 0) {
+        g_orig_vk_gdpa = reinterpret_cast<PFN_vkGetDeviceProcAddr>(fn);
+        return reinterpret_cast<PFN_vkVoidFunction>(&hooked_vk_get_device_proc_addr);
+    }
+    if (std::strcmp(pName, "vkCreateSwapchainKHR") == 0) {
+        g_orig_vk_create_swapchain = reinterpret_cast<PFN_vkCreateSwapchainKHR>(fn);
+        return reinterpret_cast<PFN_vkVoidFunction>(&hooked_vk_create_swapchain);
+    }
+    if (std::strcmp(pName, "vkDestroySwapchainKHR") == 0) {
+        g_orig_vk_destroy_swapchain = reinterpret_cast<PFN_vkDestroySwapchainKHR>(fn);
+        return reinterpret_cast<PFN_vkVoidFunction>(&hooked_vk_destroy_swapchain);
+    }
+    if (std::strcmp(pName, "vkQueuePresentKHR") == 0) {
+        g_orig_vk_queue_present = reinterpret_cast<PFN_vkQueuePresentKHR>(fn);
+        return reinterpret_cast<PFN_vkVoidFunction>(&hooked_vk_queue_present);
+    }
+    return fn;
+}
+
+VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL hooked_vk_get_device_proc_addr(VkDevice device, const char* pName) {
+    if (!g_orig_vk_gdpa || !pName) return nullptr;
+    PFN_vkVoidFunction fn = g_orig_vk_gdpa(device, pName);
+    if (!fn) return nullptr;
+    if (std::strcmp(pName, "vkDestroyDevice") == 0) {
+        g_orig_vk_destroy_device = reinterpret_cast<PFN_vkDestroyDevice>(fn);
+        return reinterpret_cast<PFN_vkVoidFunction>(&hooked_vk_destroy_device);
+    }
+    if (std::strcmp(pName, "vkCreateSwapchainKHR") == 0) {
+        g_orig_vk_create_swapchain = reinterpret_cast<PFN_vkCreateSwapchainKHR>(fn);
+        return reinterpret_cast<PFN_vkVoidFunction>(&hooked_vk_create_swapchain);
+    }
+    if (std::strcmp(pName, "vkDestroySwapchainKHR") == 0) {
+        g_orig_vk_destroy_swapchain = reinterpret_cast<PFN_vkDestroySwapchainKHR>(fn);
+        return reinterpret_cast<PFN_vkVoidFunction>(&hooked_vk_destroy_swapchain);
+    }
+    if (std::strcmp(pName, "vkQueuePresentKHR") == 0) {
+        g_orig_vk_queue_present = reinterpret_cast<PFN_vkQueuePresentKHR>(fn);
+        return reinterpret_cast<PFN_vkVoidFunction>(&hooked_vk_queue_present);
+    }
+    return fn;
+}
+
+void* hooked_dlsym(void* handle, const char* symbol) {
+    if (!g_orig_dlsym) return nullptr;
+    void* res = g_orig_dlsym(handle, symbol);
+    if (!res || !symbol) return res;
+    if (std::strcmp(symbol, "vkGetInstanceProcAddr") == 0) {
+        g_orig_vk_gipa = reinterpret_cast<PFN_vkGetInstanceProcAddr>(res);
+        return reinterpret_cast<void*>(&hooked_vk_get_instance_proc_addr);
+    }
+    if (std::strcmp(symbol, "vkGetDeviceProcAddr") == 0) {
+        g_orig_vk_gdpa = reinterpret_cast<PFN_vkGetDeviceProcAddr>(res);
+        return reinterpret_cast<void*>(&hooked_vk_get_device_proc_addr);
+    }
+    if (std::strcmp(symbol, "vkCreateInstance") == 0) {
+        g_orig_vk_create_instance = reinterpret_cast<PFN_vkCreateInstance>(res);
+        return reinterpret_cast<void*>(&hooked_vk_create_instance);
+    }
+    if (std::strcmp(symbol, "vkCreateDevice") == 0) {
+        g_orig_vk_create_device = reinterpret_cast<PFN_vkCreateDevice>(res);
+        return reinterpret_cast<void*>(&hooked_vk_create_device);
+    }
+    if (std::strcmp(symbol, "vkDestroyDevice") == 0) {
+        g_orig_vk_destroy_device = reinterpret_cast<PFN_vkDestroyDevice>(res);
+        return reinterpret_cast<void*>(&hooked_vk_destroy_device);
+    }
+    if (std::strcmp(symbol, "vkCreateSwapchainKHR") == 0) {
+        g_orig_vk_create_swapchain = reinterpret_cast<PFN_vkCreateSwapchainKHR>(res);
+        return reinterpret_cast<void*>(&hooked_vk_create_swapchain);
+    }
+    if (std::strcmp(symbol, "vkDestroySwapchainKHR") == 0) {
+        g_orig_vk_destroy_swapchain = reinterpret_cast<PFN_vkDestroySwapchainKHR>(res);
+        return reinterpret_cast<void*>(&hooked_vk_destroy_swapchain);
+    }
+    if (std::strcmp(symbol, "vkQueuePresentKHR") == 0) {
+        g_orig_vk_queue_present = reinterpret_cast<PFN_vkQueuePresentKHR>(res);
+        return reinterpret_cast<void*>(&hooked_vk_queue_present);
+    }
+    if (std::strcmp(symbol, "eglSwapBuffers") == 0) {
+        if (!g_orig_egl_swap) g_orig_egl_swap = reinterpret_cast<FnEglSwapBuffers>(res);
+        return reinterpret_cast<void*>(&hooked_egl_swap_buffers);
+    }
+    return res;
 }
 
 struct alignas(8) RbxIdentityArg {
@@ -1374,7 +2341,13 @@ struct alignas(8) RbxIdentityArg {
 int hooked_waiting_hybrid_step(void* job, void* stats) {
     const int step_ret = g_orig_waiting_step ? g_orig_waiting_step(job, stats) : 1;
     if (!job || !g_lua.valid || !g_active_engine) return step_ret;
-    if (!g_egl_swap_seen.load(std::memory_order_acquire)) return step_ret;
+
+    static std::atomic<std::uint64_t> s_step_count{0};
+    if (!g_input_hook_done.load(std::memory_order_acquire)) {
+        if ((s_step_count.fetch_add(1, std::memory_order_relaxed) % 60ULL) == 0ULL) {
+            maybe_retry_input_hook();
+        }
+    }
 
     static std::mutex s_cache_mu;
     static void* s_last_job = nullptr;
@@ -1550,9 +2523,9 @@ bool ExecutorEngine::start() {
     broker_.log("INFO", st.status_detail);
 
     stealth::ModuleLayout mod{};
-    for (int attempt = 0; attempt < 60 && !mod.valid_elf_header; ++attempt) {
+    for (int attempt = 0; attempt < 240 && !mod.valid_elf_header; ++attempt) {
         if (stealth::find_and_validate_libroblox(mod)) break;
-        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        std::this_thread::sleep_for(std::chrono::milliseconds(25));
     }
     if (!mod.valid_elf_header || mod.base == 0) {
         status_.libroblox_found = false;
@@ -1572,6 +2545,19 @@ bool ExecutorEngine::start() {
     g_hooks = &s_hooks;
     g_ui = &s_ui;
     g_broker = &broker_;
+
+    if (auto* dlsym_slot = stealth::find_got_slot_in_module(mod.base, mod.size, "dlsym")) {
+        const std::uintptr_t cur_dlsym = *dlsym_slot;
+        if (cur_dlsym != 0 && cur_dlsym != reinterpret_cast<std::uintptr_t>(&hooked_dlsym)) {
+            std::uintptr_t orig_dl = 0;
+            if (s_hooks.install_got_slot(dlsym_slot, reinterpret_cast<std::uintptr_t>(&hooked_dlsym),
+                                         &orig_dl, "dlsym") && orig_dl != 0) {
+                g_orig_dlsym = reinterpret_cast<FnDlsym>(orig_dl);
+                status_.vulkan_hook_installed = true;
+                broker_.log("INFO", "Installed GOT dlsym hook for Vulkan/EGL render overlay.");
+            }
+        }
+    }
 
     if (auto* swap_slot = stealth::find_got_slot_in_module(mod.base, mod.size, "eglSwapBuffers")) {
         const std::uintptr_t current_swap = *swap_slot;
@@ -1616,7 +2602,7 @@ bool ExecutorEngine::start() {
             broker_.log("WARN", "WaitingHybridScriptsJob vtable slot mismatch; VM tick hook skipped safely.");
         }
     }
-    return status_.egl_hook_installed || status_.input_hook_installed || status_.task_spawn_hook_installed;
+    return status_.egl_hook_installed || status_.vulkan_hook_installed || status_.input_hook_installed || status_.task_spawn_hook_installed;
 #else
     return true;
 #endif

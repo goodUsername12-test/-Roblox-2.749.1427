@@ -95,4 +95,6 @@ void append_circle_tris(std::vector<Vertex2D>& verts, float cx, float cy, float 
 void append_triangle_tris(std::vector<Vertex2D>& verts, Vec2 a, Vec2 b, Vec2 c_pt, bool filled, float thickness, Color4 c);
 void append_quad_tris(std::vector<Vertex2D>& verts, Vec2 a, Vec2 b, Vec2 c_pt, Vec2 d, bool filled, float thickness, Color4 c);
 
+void apply_vk_pretransform_pixels(std::vector<Vertex2D>& verts, float fb_w, float fb_h, int pretransform_deg) noexcept;
+
 }  // namespace ephs::drawing
