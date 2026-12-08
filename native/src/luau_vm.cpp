@@ -2818,10 +2818,12 @@ ExecutorEngine::ExecutorEngine(unc::RuntimeBroker& broker) : broker_(broker) {
 }
 
 void ExecutorEngine::on_script_context_changed() noexcept {
+#ifdef __ANDROID__
     {
         std::lock_guard<std::mutex> vm_lk(g_vm_mu);
         g_registered_vm_states.clear();
     }
+#endif
     autoexec_ran_.store(false, std::memory_order_release);
 }
 
