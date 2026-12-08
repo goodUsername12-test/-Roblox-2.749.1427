@@ -967,15 +967,24 @@ void execute_luau_source(void* L, const std::string& name, const std::string& so
 }
 
 struct GlOverlayProgram {
+    using FnGenVertexArrays = void (*)(GLsizei, GLuint*);
     using FnBindVertexArray = void (*)(GLuint);
+    using FnBlendFuncSeparate = void (*)(GLenum, GLenum, GLenum, GLenum);
+    using FnBlendEquationSeparate = void (*)(GLenum, GLenum);
+    using FnBindFramebuffer = void (*)(GLenum, GLuint);
     GLuint program = 0;
     GLuint vbo = 0;
+    GLuint overlay_vao = 0;
     GLint loc_viewport = -1;
     GLint loc_pos = -1;
     GLint loc_col = -1;
     EGLContext ctx = EGL_NO_CONTEXT;
+    FnGenVertexArrays gen_vaos = nullptr;
     FnBindVertexArray bind_vao = nullptr;
-    bool vao_probed = false;
+    FnBlendFuncSeparate blend_func_sep = nullptr;
+    FnBlendEquationSeparate blend_eq_sep = nullptr;
+    FnBindFramebuffer bind_fb = nullptr;
+    bool procs_probed = false;
     bool failed = false;
 
     void ensure_ready() {
@@ -984,15 +993,20 @@ struct GlOverlayProgram {
         if (cur_ctx != ctx) {
             program = 0;
             vbo = 0;
+            overlay_vao = 0;
             loc_viewport = -1;
             loc_pos = -1;
             loc_col = -1;
             failed = false;
             ctx = cur_ctx;
         }
-        if (!vao_probed) {
-            vao_probed = true;
+        if (!procs_probed) {
+            procs_probed = true;
+            gen_vaos = reinterpret_cast<FnGenVertexArrays>(eglGetProcAddress("glGenVertexArrays"));
             bind_vao = reinterpret_cast<FnBindVertexArray>(eglGetProcAddress("glBindVertexArray"));
+            blend_func_sep = reinterpret_cast<FnBlendFuncSeparate>(eglGetProcAddress("glBlendFuncSeparate"));
+            blend_eq_sep = reinterpret_cast<FnBlendEquationSeparate>(eglGetProcAddress("glBlendEquationSeparate"));
+            bind_fb = reinterpret_cast<FnBindFramebuffer>(eglGetProcAddress("glBindFramebuffer"));
         }
         if (program != 0 || failed) return;
         static constexpr const char* kVs =
@@ -1050,12 +1064,24 @@ struct GlOverlayProgram {
         loc_pos = glGetAttribLocation(program, "aPos");
         loc_col = glGetAttribLocation(program, "aCol");
         glGenBuffers(1, &vbo);
+        if (gen_vaos && bind_vao) {
+            GLint saved_vao = 0;
+            glGetIntegerv(0x85B5, &saved_vao);
+            if (glGetError() != GL_NO_ERROR) saved_vao = 0;
+            gen_vaos(1, &overlay_vao);
+            if (glGetError() != GL_NO_ERROR) overlay_vao = 0;
+            bind_vao(static_cast<GLuint>(saved_vao));
+        }
     }
 
     void draw_vertices(const std::vector<drawing::Vertex2D>& verts, float vw, float vh) {
         if (verts.empty() || vw <= 0.0f || vh <= 0.0f) return;
         ensure_ready();
         if (failed || program == 0 || vbo == 0 || loc_pos < 0 || loc_col < 0) return;
+
+        GLint prev_fbo = 0;
+        glGetIntegerv(0x8CA6 /* GL_DRAW_FRAMEBUFFER_BINDING */, &prev_fbo);
+        if (glGetError() != GL_NO_ERROR) prev_fbo = 0;
 
         GLint prev_prog = 0;
         GLint prev_vbo = 0;
@@ -1065,25 +1091,42 @@ struct GlOverlayProgram {
         GLboolean prev_depth = glIsEnabled(GL_DEPTH_TEST);
         GLboolean prev_cull = glIsEnabled(GL_CULL_FACE);
         GLboolean prev_scissor = glIsEnabled(GL_SCISSOR_TEST);
+        GLboolean prev_stencil = glIsEnabled(0x0B90 /* GL_STENCIL_TEST */);
         GLint prev_src_rgb = 0, prev_dst_rgb = 0;
+        GLint prev_src_a = 0, prev_dst_a = 0;
+        GLint prev_eq_rgb = 0, prev_eq_a = 0;
+        GLboolean prev_mask[4]{1, 1, 1, 1};
         glGetIntegerv(GL_CURRENT_PROGRAM, &prev_prog);
         glGetIntegerv(GL_ARRAY_BUFFER_BINDING, &prev_vbo);
         constexpr GLenum kGlVertexArrayBinding = 0x85B5;
         if (bind_vao) {
             glGetIntegerv(kGlVertexArrayBinding, &prev_vao);
             if (glGetError() != GL_NO_ERROR) prev_vao = 0;
-            if (prev_vao != 0) bind_vao(0);
+            bind_vao(overlay_vao);
         }
         glGetIntegerv(GL_VIEWPORT, prev_vp);
         glGetIntegerv(GL_BLEND_SRC_RGB, &prev_src_rgb);
         glGetIntegerv(GL_BLEND_DST_RGB, &prev_dst_rgb);
+        glGetIntegerv(0x80CB /* GL_BLEND_SRC_ALPHA */, &prev_src_a);
+        glGetIntegerv(0x80CA /* GL_BLEND_DST_ALPHA */, &prev_dst_a);
+        glGetIntegerv(0x8009 /* GL_BLEND_EQUATION_RGB */, &prev_eq_rgb);
+        glGetIntegerv(0x883D /* GL_BLEND_EQUATION_ALPHA */, &prev_eq_a);
+        glGetBooleanv(0x0C23 /* GL_COLOR_WRITEMASK */, prev_mask);
 
+        if (bind_fb && prev_fbo != 0) bind_fb(0x8D40 /* GL_FRAMEBUFFER */, 0);
+        glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
         glViewport(0, 0, static_cast<GLsizei>(vw), static_cast<GLsizei>(vh));
         glDisable(GL_DEPTH_TEST);
         glDisable(GL_CULL_FACE);
         glDisable(GL_SCISSOR_TEST);
+        glDisable(0x0B90 /* GL_STENCIL_TEST */);
         glEnable(GL_BLEND);
-        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+        if (blend_eq_sep) blend_eq_sep(0x8006 /* GL_FUNC_ADD */, 0x8006);
+        if (blend_func_sep) {
+            blend_func_sep(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+        } else {
+            glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+        }
 
         glUseProgram(program);
         glUniform2f(loc_viewport, vw, vh);
@@ -1099,18 +1142,31 @@ struct GlOverlayProgram {
         glVertexAttribPointer(static_cast<GLuint>(loc_col), 4, GL_FLOAT, GL_FALSE,
                               sizeof(drawing::Vertex2D), reinterpret_cast<const void*>(2 * sizeof(float)));
         glDrawArrays(GL_TRIANGLES, 0, static_cast<GLsizei>(verts.size()));
-        glDisableVertexAttribArray(static_cast<GLuint>(loc_pos));
-        glDisableVertexAttribArray(static_cast<GLuint>(loc_col));
+        if (overlay_vao == 0) {
+            glDisableVertexAttribArray(static_cast<GLuint>(loc_pos));
+            glDisableVertexAttribArray(static_cast<GLuint>(loc_col));
+        }
 
         glBindBuffer(GL_ARRAY_BUFFER, static_cast<GLuint>(prev_vbo));
-        if (bind_vao && prev_vao != 0) bind_vao(static_cast<GLuint>(prev_vao));
+        if (bind_vao) bind_vao(static_cast<GLuint>(prev_vao));
+        if (bind_fb && prev_fbo != 0) bind_fb(0x8D40 /* GL_FRAMEBUFFER */, static_cast<GLuint>(prev_fbo));
         glUseProgram(static_cast<GLuint>(prev_prog));
         glViewport(prev_vp[0], prev_vp[1], prev_vp[2], prev_vp[3]);
-        glBlendFunc(static_cast<GLenum>(prev_src_rgb), static_cast<GLenum>(prev_dst_rgb));
+        glColorMask(prev_mask[0], prev_mask[1], prev_mask[2], prev_mask[3]);
+        if (blend_eq_sep && prev_eq_rgb != 0 && prev_eq_a != 0) {
+            blend_eq_sep(static_cast<GLenum>(prev_eq_rgb), static_cast<GLenum>(prev_eq_a));
+        }
+        if (blend_func_sep) {
+            blend_func_sep(static_cast<GLenum>(prev_src_rgb), static_cast<GLenum>(prev_dst_rgb),
+                           static_cast<GLenum>(prev_src_a), static_cast<GLenum>(prev_dst_a));
+        } else {
+            glBlendFunc(static_cast<GLenum>(prev_src_rgb), static_cast<GLenum>(prev_dst_rgb));
+        }
         if (!prev_blend) glDisable(GL_BLEND);
         if (prev_depth) glEnable(GL_DEPTH_TEST);
         if (prev_cull) glEnable(GL_CULL_FACE);
         if (prev_scissor) glEnable(GL_SCISSOR_TEST);
+        if (prev_stencil) glEnable(0x0B90);
     }
 };
 
@@ -1184,6 +1240,9 @@ bool try_install_jni_input_hook() {
 }
 
 EGLBoolean hooked_egl_swap_buffers(EGLDisplay dpy, EGLSurface surf) {
+    // The original EGL call is authoritative. Never convert a successful game frame
+    // into EGL_FALSE because the overlay is unavailable or its context is unexpected.
+    if (!g_orig_egl_swap) return EGL_FALSE;
     if (!g_input_hook_done.load(std::memory_order_acquire)) {
         int tries = g_input_hook_attempts.fetch_add(1, std::memory_order_relaxed);
         if (tries < 30 && (tries == 0 || (tries % 5 == 0))) {
@@ -1400,12 +1459,19 @@ bool ExecutorEngine::start() {
     g_broker = &broker_;
 
     if (auto* swap_slot = stealth::find_got_slot_in_module(mod.base, mod.size, "eglSwapBuffers")) {
-        std::uintptr_t orig = 0;
-        if (s_hooks.install_got_slot(swap_slot, reinterpret_cast<std::uintptr_t>(&hooked_egl_swap_buffers),
-                                     &orig, "eglSwapBuffers")) {
-            g_orig_egl_swap = reinterpret_cast<FnEglSwapBuffers>(orig);
-            status_.egl_hook_installed = true;
-            broker_.log("INFO", "Installed GOT eglSwapBuffers Delta-UI/Drawing hook.");
+        const std::uintptr_t current_swap = *swap_slot;
+        if (current_swap != 0 && current_swap != reinterpret_cast<std::uintptr_t>(&hooked_egl_swap_buffers)) {
+            std::uintptr_t orig = 0;
+            if (s_hooks.install_got_slot(swap_slot, reinterpret_cast<std::uintptr_t>(&hooked_egl_swap_buffers),
+                                         &orig, "eglSwapBuffers") && orig != 0) {
+                g_orig_egl_swap = reinterpret_cast<FnEglSwapBuffers>(orig);
+                status_.egl_hook_installed = true;
+                broker_.log("INFO", "Installed GOT eglSwapBuffers Delta-UI/Drawing hook.");
+            } else {
+                broker_.log("WARN", "eglSwapBuffers GOT slot was unresolved; render hook left disabled.");
+            }
+        } else {
+            broker_.log("WARN", "eglSwapBuffers GOT slot invalid or already hooked; render hook left disabled.");
         }
     }
 

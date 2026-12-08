@@ -154,7 +154,9 @@ bool HookManager::install_got_slot(std::uintptr_t* slot_addr, std::uintptr_t det
     const int orig_prot = query_page_prot(addr);
     if (orig_prot < 0 || (orig_prot & PROT_READ) == 0) return false;
     std::uintptr_t orig = *slot_addr;
-    if (orig == detour) return false;
+    // Never replace an unresolved/null GOT entry. A null original would make the detour
+    // return EGL_FALSE or otherwise break the host call path, producing a black screen.
+    if (orig == 0 || orig == detour) return false;
     if (!write_protected_memory(addr, &detour, sizeof(detour), false, orig_prot)) {
         return false;
     }
