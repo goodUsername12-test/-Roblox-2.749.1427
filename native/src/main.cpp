@@ -9,6 +9,7 @@
 #ifdef __ANDROID__
 #include <dlfcn.h>
 #include <jni.h>
+#include <android/log.h>
 #endif
 
 namespace {
@@ -58,7 +59,9 @@ void bootstrap_thread() {
     }
     std::this_thread::sleep_for(std::chrono::milliseconds(300));
 #endif
+    __android_log_print(ANDROID_LOG_INFO, "EPHS", "bootstrap_thread: jvm=%p", (void*)ephs::android::get_java_vm());
     auto init_st = ephs::android::initialize_storage_paths(false);
+    __android_log_print(ANDROID_LOG_INFO, "EPHS", "storage=%s", init_st.resolved_root_dir.c_str());
     g_broker_ptr = std::make_unique<ephs::unc::RuntimeBroker>(init_st.resolved_root_dir);
     g_engine_ptr = std::make_unique<ephs::vm::ExecutorEngine>(*g_broker_ptr);
     g_engine_ptr->start();
