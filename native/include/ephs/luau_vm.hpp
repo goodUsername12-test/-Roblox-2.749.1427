@@ -26,12 +26,11 @@ class ExecutorEngine {
 public:
     explicit ExecutorEngine(unc::RuntimeBroker& broker);
 
-    // Initializes module validation and installs safe hooks on Android.
     bool start();
     void stop();
 
-    // Called on the Luau thread whenever task_spawn hook captures L.
     void on_luau_thread_tick(void* lua_state);
+    void on_script_context_changed() noexcept;
 
     VmHookStatus status() const;
 

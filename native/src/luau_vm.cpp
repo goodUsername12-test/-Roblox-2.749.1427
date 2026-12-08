@@ -243,6 +243,65 @@ void elevate_lua_state(void* L, std::uint32_t identity, std::uint64_t caps) noex
 }
 
 
+struct SecCtxSnapshot {
+    void* sec = nullptr;
+    std::uint32_t identity = 0;
+    std::uint64_t caps = 0;
+    std::uintptr_t slot30 = 0;
+    bool valid = false;
+};
+
+SecCtxSnapshot save_sec_ctx(void* L) noexcept {
+    SecCtxSnapshot snap{};
+    if (!L || !g_lua.valid || !g_lua.get_sec_ctx) return snap;
+    if (void* sec = g_lua.get_sec_ctx(L)) {
+        if (stealth::is_readable_memory(sec, 0x38u)) {
+            snap.sec = sec;
+            snap.identity = *reinterpret_cast<const std::uint32_t*>(
+                reinterpret_cast<std::uintptr_t>(sec) + config::kSecCtxIdentityOffset);
+            snap.caps = *reinterpret_cast<const std::uint64_t*>(
+                reinterpret_cast<std::uintptr_t>(sec) + config::kSecCtxCapsOffset);
+            snap.slot30 = *reinterpret_cast<const std::uintptr_t*>(
+                reinterpret_cast<std::uintptr_t>(sec) + 0x30u);
+            snap.valid = true;
+        }
+    }
+    return snap;
+}
+
+void restore_sec_ctx(const SecCtxSnapshot& snap) noexcept {
+    if (!snap.valid || !snap.sec || !stealth::is_readable_memory(snap.sec, 0x38u)) return;
+    *reinterpret_cast<std::uint32_t*>(
+        reinterpret_cast<std::uintptr_t>(snap.sec) + config::kSecCtxIdentityOffset) = snap.identity;
+    *reinterpret_cast<std::uint64_t*>(
+        reinterpret_cast<std::uintptr_t>(snap.sec) + config::kSecCtxCapsOffset) = snap.caps;
+    *reinterpret_cast<std::uintptr_t*>(
+        reinterpret_cast<std::uintptr_t>(snap.sec) + 0x30u) = snap.slot30;
+}
+
+void push_or_create_ephs_genv(void* L) {
+    g_lua.lua_getfield(L, kLuaRegistryIndex, "_EPHS_GENV");
+    if (g_lua.lua_type(L, -1) == kLuaTTable) return;
+    g_lua.lua_settop(L, -2);
+    g_lua.lua_createtable(L, 0, 48);
+    g_lua.lua_getfield(L, kLuaGlobalsIndex, "setmetatable");
+    if (g_lua.lua_type(L, -1) == kLuaTFunction) {
+        g_lua.lua_pushvalue(L, -2);
+        g_lua.lua_createtable(L, 0, 1);
+        g_lua.lua_pushvalue(L, kLuaGlobalsIndex);
+        g_lua.lua_setfield(L, -2, "__index");
+        if (safe_lua_pcall(L, 2, 1) == 0) {
+            g_lua.lua_remove(L, -2);
+        } else {
+            g_lua.lua_settop(L, -2);
+        }
+    } else {
+        g_lua.lua_settop(L, -2);
+    }
+    g_lua.lua_pushvalue(L, -1);
+    g_lua.lua_setfield(L, kLuaRegistryIndex, "_EPHS_GENV");
+}
+
 int load_bytecode_into_genv(void* target_L, const char* chunk, const std::string& bc) {
     if (!target_L || !g_lua.valid) return -1;
     g_lua.lua_getfield(target_L, kLuaRegistryIndex, "_EPHS_GENV");
@@ -369,13 +428,7 @@ int unc_checkcaller(void* L) {
 }
 
 int unc_getgenv(void* L) {
-    g_lua.lua_getfield(L, kLuaRegistryIndex, "_EPHS_GENV");
-    if (g_lua.lua_type(L, -1) != kLuaTTable) {
-        g_lua.lua_settop(L, -2);
-        g_lua.lua_createtable(L, 0, 16);
-        g_lua.lua_pushvalue(L, -1);
-        g_lua.lua_setfield(L, kLuaRegistryIndex, "_EPHS_GENV");
-    }
+    push_or_create_ephs_genv(L);
     return 1;
 }
 
@@ -854,30 +907,7 @@ void register_unc_environment(void* L) {
     if (!L || !g_lua.valid) return;
     const int top = g_lua.lua_gettop(L);
 
-    g_lua.lua_getfield(L, kLuaRegistryIndex, "_EPHS_GENV");
-    if (g_lua.lua_type(L, -1) != kLuaTTable) {
-        g_lua.lua_settop(L, -2);
-        g_lua.lua_createtable(L, 0, 48);
-
-        // Fallback metatable { __index = kLuaGlobalsIndex } so game/workspace/task/print resolve cleanly
-        g_lua.lua_getfield(L, kLuaGlobalsIndex, "setmetatable");
-        if (g_lua.lua_type(L, -1) == kLuaTFunction) {
-            g_lua.lua_pushvalue(L, -2);
-            g_lua.lua_createtable(L, 0, 1);
-            g_lua.lua_pushvalue(L, kLuaGlobalsIndex);
-            g_lua.lua_setfield(L, -2, "__index");
-            if (safe_lua_pcall(L, 2, 1) == 0) {
-                g_lua.lua_remove(L, -2);
-            } else {
-                g_lua.lua_settop(L, -2);
-            }
-        } else {
-            g_lua.lua_settop(L, -2);
-        }
-
-        g_lua.lua_pushvalue(L, -1);
-        g_lua.lua_setfield(L, kLuaRegistryIndex, "_EPHS_GENV");
-    }
+    push_or_create_ephs_genv(L);
     g_lua.lua_settop(L, -2);
 
     register_genv_fn(L, "identifyexecutor", &unc_identifyexecutor);
@@ -994,6 +1024,7 @@ void execute_luau_source(void* L, const std::string& name, const std::string& so
     }
 
     const int saved_top = g_lua.lua_gettop(L);
+    const SecCtxSnapshot saved_sec = save_sec_ctx(L);
     g_in_executor_call = true;
 
     std::string chunk = "@" + name;
@@ -1010,6 +1041,7 @@ void execute_luau_source(void* L, const std::string& name, const std::string& so
                     std::string err = read_lua_str(child_L, -1);
                     if (g_broker) g_broker->log("ERR", "[" + name + "] load: " + err);
                     g_lua.lua_settop(L, saved_top);
+                    restore_sec_ctx(saved_sec);
                     g_in_executor_call = false;
                     return;
                 }
@@ -1030,6 +1062,7 @@ void execute_luau_source(void* L, const std::string& name, const std::string& so
         void* child_L = g_lua.lua_newthread(L);
         if (!child_L) {
             g_lua.lua_settop(L, saved_top);
+            restore_sec_ctx(saved_sec);
             g_in_executor_call = false;
             return;
         }
@@ -1038,6 +1071,7 @@ void execute_luau_source(void* L, const std::string& name, const std::string& so
             std::string err = read_lua_str(child_L, -1);
             if (g_broker) g_broker->log("ERR", "[" + name + "] load: " + err);
             g_lua.lua_settop(L, saved_top);
+            restore_sec_ctx(saved_sec);
             g_in_executor_call = false;
             return;
         }
@@ -1050,6 +1084,7 @@ void execute_luau_source(void* L, const std::string& name, const std::string& so
     }
 
     g_lua.lua_settop(L, saved_top);
+    restore_sec_ctx(saved_sec);
     g_in_executor_call = false;
 }
 
@@ -2387,10 +2422,17 @@ int hooked_waiting_hybrid_step(void* job, void* stats) {
             return step_ret;
         }
         sc = sc_cand;
-        std::lock_guard<std::mutex> clk(s_cache_mu);
-        s_last_job = job;
-        s_last_sc = sc;
-        s_last_L = nullptr;
+        bool sc_changed = false;
+        {
+            std::lock_guard<std::mutex> clk(s_cache_mu);
+            sc_changed = (s_last_sc != sc);
+            s_last_job = job;
+            s_last_sc = sc;
+            s_last_L = nullptr;
+        }
+        if (sc_changed) {
+            g_active_engine->on_script_context_changed();
+        }
     }
 
     const auto shutdown_flag = *reinterpret_cast<const std::int32_t*>(
@@ -2444,6 +2486,10 @@ ExecutorEngine::ExecutorEngine(unc::RuntimeBroker& broker) : broker_(broker) {
     if (!status_.live_exec_ready) {
         status_.gate_reason = "GATED: missing verified Luau C-API RVAs.";
     }
+}
+
+void ExecutorEngine::on_script_context_changed() noexcept {
+    autoexec_ran_.store(false, std::memory_order_release);
 }
 
 void ExecutorEngine::on_luau_thread_tick(void* lua_state) {
