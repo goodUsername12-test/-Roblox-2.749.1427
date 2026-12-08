@@ -54,7 +54,8 @@ unc::RuntimeBroker* g_broker = nullptr;
 using FnEglSwapBuffers = EGLBoolean (*)(EGLDisplay, EGLSurface);
 FnEglSwapBuffers g_orig_egl_swap = nullptr;
 
-using FnNativePassInputBatch = void (*)(JNIEnv*, jclass, jintArray, jfloatArray, jint, jint, jint, jint);
+using FnNativePassInput = void (JNICALL *)(JNIEnv*, jclass, jint, jfloat, jfloat, jint, jint, jint);
+using FnNativePassInputBatch = void (JNICALL *)(JNIEnv*, jclass, jintArray, jfloatArray, jint, jint, jint, jint);
 std::uintptr_t g_orig_pass_input_addr = 0;
 std::uintptr_t g_orig_input_addr = 0;
 std::atomic<jint> g_ui_touch_ptr_id{-1};
@@ -1850,7 +1851,7 @@ EGLBoolean hooked_egl_swap_buffers(EGLDisplay dpy, EGLSurface surf) {
             eglQuerySurface(dpy, surf, EGL_HEIGHT, &h) == EGL_TRUE &&
             w >= 64 && h >= 64) {
             g_egl_swap_seen.store(true, std::memory_order_release);
-            std::vector<drawing::Vertex2D> verts;
+            static thread_local std::vector<drawing::Vertex2D> verts;
             build_overlay_vertices(verts, static_cast<float>(w), static_cast<float>(h));
             g_gl_overlay.draw_vertices(verts, static_cast<float>(w), static_cast<float>(h));
         }
@@ -2582,7 +2583,7 @@ VKAPI_ATTR VkResult VKAPI_CALL hooked_vk_queue_present(
                 const bool swapped_wh = (st->pretransform_deg == 90 || st->pretransform_deg == 270);
                 const float logical_w = static_cast<float>(swapped_wh ? st->extent.height : st->extent.width);
                 const float logical_h = static_cast<float>(swapped_wh ? st->extent.width : st->extent.height);
-                std::vector<drawing::Vertex2D> verts;
+                static thread_local std::vector<drawing::Vertex2D> verts;
                 build_overlay_vertices(verts, logical_w, logical_h);
                 if (!verts.empty()) {
                     drawing::apply_vk_pretransform_pixels(
