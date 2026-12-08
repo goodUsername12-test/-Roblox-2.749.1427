@@ -37,7 +37,13 @@ inline constexpr ResolvedRva kFnLuauLoadRaw{
     0x023064a4, "CI Run #19 llvm-objdump (0x230601c raw luau_load(L, chunk, data, size, env))", true
 };
 inline constexpr ResolvedRva kFnLuaPCall{
-    0x0236ff84, "CI Run #17 llvm-objdump (0x40a1780 tail-call from luaB_pcall)", true
+    0x0236ff84, "CI Run #17/#30 llvm-objdump (luaB_pcall helper; requires non-null L->ci->func)", true
+};
+inline constexpr ResolvedRva kFnLuaDPcall{
+    0x023077ac, "CI Run #30 llvm-objdump + tablet tombstone_24..27 (luaD_pcall called at 0x2370018)", true
+};
+inline constexpr ResolvedRva kFnLuaFCall{
+    0x030d812c, "CI Run #30 llvm-objdump (f_call Pfunc passed to luaD_pcall at 0x2370004)", true
 };
 inline constexpr ResolvedRva kFnLuaGetTop{
     0x0230dca4, "CI Run #17 llvm-objdump (0x40a1760 ldp base,top; sub; lsr #4)", true
@@ -149,6 +155,8 @@ inline bool all_live_exec_hooks_verified() noexcept {
     return kFnLuauCompile.is_ready() &&
            kFnLuauLoadRaw.is_ready() &&
            kFnLuaPCall.is_ready() &&
+           kFnLuaDPcall.is_ready() &&
+           kFnLuaFCall.is_ready() &&
            kFnLuaPushCClosureK.is_ready() &&
            kFnLuaSetField.is_ready() &&
            kFnLuaGetField.is_ready() &&

@@ -77,7 +77,10 @@ struct LuauApi {
     void (*cpp_free)(void*) = nullptr;
     void (*luau_compile)(void* out_std_str, const char* src, std::size_t len) = nullptr;
     int (*luau_load_raw)(void* L, const char* chunk, const char* data, std::size_t size, int env) = nullptr;
+    using FnLuaPFunc = void (*)(void* L, void* ud);
     int (*lua_pcall)(void* L, int nargs, int nresults, int errfunc) = nullptr;
+    int (*luaD_pcall)(void* L, FnLuaPFunc func, void* ud, std::ptrdiff_t old_top, std::ptrdiff_t ef) = nullptr;
+    FnLuaPFunc f_call = nullptr;
     int (*lua_gettop)(void* L) = nullptr;
     void (*lua_settop)(void* L, int idx) = nullptr;
     int (*lua_type)(void* L, int idx) = nullptr;
@@ -111,6 +114,8 @@ struct LuauApi {
         luau_compile = reinterpret_cast<decltype(luau_compile)>(at(config::kFnLuauCompile));
         luau_load_raw = reinterpret_cast<decltype(luau_load_raw)>(at(config::kFnLuauLoadRaw));
         lua_pcall = reinterpret_cast<decltype(lua_pcall)>(at(config::kFnLuaPCall));
+        luaD_pcall = reinterpret_cast<decltype(luaD_pcall)>(at(config::kFnLuaDPcall));
+        f_call = reinterpret_cast<decltype(f_call)>(at(config::kFnLuaFCall));
         lua_gettop = reinterpret_cast<decltype(lua_gettop)>(at(config::kFnLuaGetTop));
         lua_settop = reinterpret_cast<decltype(lua_settop)>(at(config::kFnLuaSetTop));
         lua_type = reinterpret_cast<decltype(lua_type)>(at(config::kFnLuaType));
@@ -134,7 +139,7 @@ struct LuauApi {
         get_sec_ctx = reinterpret_cast<decltype(get_sec_ctx)>(at(config::kFnGetSecCtx));
         script_ctx_open_state = reinterpret_cast<decltype(script_ctx_open_state)>(at(config::kFnScriptContextOpenState));
 
-        valid = cpp_free && luau_compile && luau_load_raw && lua_pcall &&
+        valid = cpp_free && luau_compile && luau_load_raw && luaD_pcall && f_call &&
                 lua_gettop && lua_settop && lua_type && lua_index2addr &&
                 lua_tolstring && lua_pushlstring && lua_pushstring &&
                 lua_pushnumber && lua_pushboolean && lua_pushnil &&
@@ -145,6 +150,41 @@ struct LuauApi {
 };
 
 LuauApi g_lua;
+
+struct LuaCallS {
+    void* func;
+    int nresults;
+};
+
+int safe_lua_pcall(void* L, int nargs, int nresults) {
+    if (!L || !g_lua.valid || !g_lua.luaD_pcall || !g_lua.f_call || nargs < 0) return -1;
+    if (!stealth::is_readable_memory(L, 0x80)) return -1;
+    const auto L_addr = reinterpret_cast<std::uintptr_t>(L);
+    auto* stack = *reinterpret_cast<std::uint8_t**>(L_addr + 0x50);
+    auto* top   = *reinterpret_cast<std::uint8_t**>(L_addr + 0x60);
+    if (!stealth::is_readable_memory(stack, 16) || !stealth::is_readable_memory(top, 16) || top <= stack) {
+        return -1;
+    }
+    const std::ptrdiff_t offset_bytes = static_cast<std::ptrdiff_t>(nargs + 1) * 16;
+    if (top - stack < offset_bytes) return -1;
+
+    std::uint8_t* fn_slot = top - offset_bytes;
+    LuaCallS c{fn_slot, nresults};
+    const std::ptrdiff_t old_top = fn_slot - stack;
+    const int status = g_lua.luaD_pcall(L, g_lua.f_call, &c, old_top, 0);
+
+    // Match 0x237001c..0x2370034: keep L->ci->top >= L->top without touching L->ci->func
+    void* ci = *reinterpret_cast<void**>(L_addr + 0x38);
+    const std::uintptr_t new_top = *reinterpret_cast<const std::uintptr_t*>(L_addr + 0x60);
+    if (stealth::is_readable_memory(ci, 0x20)) {
+        auto* ci_top = reinterpret_cast<std::uintptr_t*>(reinterpret_cast<std::uintptr_t>(ci) + 0x10);
+        if (*ci_top < new_top) {
+            *ci_top = new_top;
+        }
+    }
+    return status;
+}
+
 std::mutex g_vm_mu;
 std::vector<void*> g_registered_vm_states;
 thread_local bool g_in_executor_call = false;
@@ -395,7 +435,7 @@ int unc_getrawmetatable(void* L) {
         return 1;
     }
     g_lua.lua_pushvalue(L, 1);
-    if (g_lua.lua_pcall(L, 1, 1, 0) != 0) {
+    if (safe_lua_pcall(L, 1, 1) != 0) {
         g_lua.lua_settop(L, -2);
         g_lua.lua_pushnil(L);
     }
@@ -417,7 +457,7 @@ int unc_setrawmetatable(void* L) {
     }
     g_lua.lua_pushvalue(L, 1);
     g_lua.lua_pushvalue(L, 2);
-    if (g_lua.lua_pcall(L, 2, 1, 0) != 0) {
+    if (safe_lua_pcall(L, 2, 1) != 0) {
         g_lua.lua_settop(L, -2);
         g_lua.lua_pushvalue(L, 1);
     }
@@ -441,7 +481,7 @@ int unc_gethui(void* L) {
         if (g_lua.lua_type(L, -1) == kLuaTFunction) {
             g_lua.lua_pushvalue(L, -2);
             g_lua.lua_pushstring(L, "CoreGui");
-            if (g_lua.lua_pcall(L, 2, 1, 0) == 0) {
+            if (safe_lua_pcall(L, 2, 1) == 0) {
                 g_lua.lua_remove(L, -2);
                 return 1;
             }
@@ -703,7 +743,7 @@ int unc_drawing_new(void* L) {
         g_lua.lua_setfield(L, -2, "__index");
         g_lua.lua_pushcclosurek(L, &unc_drawing_newindex, "Drawing.__newindex", 0, nullptr);
         g_lua.lua_setfield(L, -2, "__newindex");
-        if (g_lua.lua_pcall(L, 2, 1, 0) != 0) {
+        if (safe_lua_pcall(L, 2, 1) != 0) {
             g_lua.lua_settop(L, -2);
         } else {
             g_lua.lua_remove(L, -2);
@@ -858,7 +898,7 @@ bool register_unc_protected(void* L) {
     if (!L || !g_lua.valid) return false;
     const int top = g_lua.lua_gettop(L);
     g_lua.lua_pushcclosurek(L, &unc_register_entry, "ephs.init", 0, nullptr);
-    if (g_lua.lua_pcall(L, 0, 0, 0) != 0) {
+    if (safe_lua_pcall(L, 0, 0) != 0) {
         std::string err = read_lua_str(L, -1);
         if (g_broker) g_broker->log("WARN", "UNC init skipped: " + err);
         g_lua.lua_settop(L, top);
@@ -916,7 +956,7 @@ void execute_luau_source(void* L, const std::string& name, const std::string& so
     }
 
     const int nargs = spawned ? 1 : 0;
-    if (g_lua.lua_pcall(L, nargs, 0, 0) != 0) {
+    if (safe_lua_pcall(L, nargs, 0) != 0) {
         std::string err = read_lua_str(L, -1);
         if (g_broker) g_broker->log("ERR", "[" + name + "] runtime: " + err);
     } else if (g_broker) {
