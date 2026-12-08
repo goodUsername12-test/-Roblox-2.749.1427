@@ -1,97 +1,68 @@
 #!/usr/bin/env bash
 set -uo pipefail
 
-BUILD_TOOLS=$(ls -d "$ANDROID_HOME/build-tools/"* | sort -V | tail -n 1)
+export BUILD_TOOLS=$(ls -d "$ANDROID_HOME/build-tools/"* | sort -V | tail -n 1)
+LLVM_BIN="$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
 
 {
-  echo "EPHS-ARM64-EMU run=$GITHUB_RUN_ID"
+  echo "EPHS-DELTA-DEEP run=$GITHUB_RUN_ID"
   echo '```'
-  SDKMANAGER=$(find "$ANDROID_HOME" -name sdkmanager 2>/dev/null | head -n 1)
-  AVDMANAGER=$(find "$ANDROID_HOME" -name avdmanager 2>/dev/null | head -n 1)
-  export ANDROID_AVD_HOME="/tmp/ephs_avd"
-  mkdir -p "$ANDROID_AVD_HOME" "$HOME/.android"
+  mkdir -p /tmp/delta_work/unzipped
+  curl -fL -o /tmp/delta_work/delta.zip \
+    "https://github.com/goodUsername12-test/-Roblox-2.749.1427/releases/download/Roblox/Delta-2.748.1526.zip"
+  unzip -q /tmp/delta_work/delta.zip -d /tmp/delta_work/unzipped
 
-  yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
-  timeout 360 "$SDKMANAGER" "platform-tools" "emulator" "system-images;android-31;default;arm64-v8a" > /tmp/sdk_arm64.log 2>&1
-  echo "sdkmanager exit=$?"
-  tail -n 10 /tmp/sdk_arm64.log
+  echo "=== Delta all lib/ dirs & sizes ==="
+  find /tmp/delta_work/unzipped/lib -type f -exec ls -lh {} + 2>/dev/null || true
 
-  EMULATOR_BIN="$ANDROID_HOME/emulator/emulator"
-  ADB_BIN="$ANDROID_HOME/platform-tools/adb"
-  "$ADB_BIN" kill-server >/dev/null 2>&1 || true
-  "$ADB_BIN" start-server 2>&1 || true
+  echo "=== Stock all lib/ dirs & sizes ==="
+  find apk_work/unzipped/lib -type f -exec ls -lh {} + 2>/dev/null || true
 
-  echo "no" | "$AVDMANAGER" create avd -n ephs_arm64 -k "system-images;android-31;default;arm64-v8a" -p "$ANDROID_AVD_HOME/ephs_arm64.avd" --force > /tmp/avd_arm64.log 2>&1
-  echo "avdmanager exit=$?"
-  cat /tmp/avd_arm64.log
+  echo "=== Delta vs Stock DEX count & sizes ==="
+  ls -lh /tmp/delta_work/unzipped/classes*.dex apk_work/unzipped/classes*.dex 2>/dev/null || true
 
-  nohup "$EMULATOR_BIN" -avd ephs_arm64 -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -memory 3072 -cores 4 -no-snapshot -accel off > /tmp/emu_arm64.log 2>&1 &
-  EMU_PID=$!
+  echo "=== Delta DEX loader / System.loadLibrary search ==="
+  python3 - <<'PY'
+import glob, os, subprocess
+dexdump = os.path.join(os.environ["BUILD_TOOLS"], "dexdump")
+for label, root in [("DELTA", "/tmp/delta_work/unzipped"), ("STOCK", "apk_work/unzipped")]:
+    print(f"--- {label} ---")
+    for dex in sorted(glob.glob(f"{root}/classes*.dex")):
+        data = open(dex, "rb").read()
+        hits = []
+        for kw in [b"zstd-jni", b"libephs", b"libdelta", b"delta", b"Delta", b"RobloxApplication", b"trampoline"]:
+            if kw in data:
+                hits.append(kw.decode(errors="ignore"))
+        if hits:
+            print(os.path.basename(dex), hits)
+PY
 
-  BOOTED=""
-  for i in $(seq 1 210); do
-    STATE=$("$ADB_BIN" -s emulator-5554 get-state 2>/dev/null | tr -d '\r')
-    if [ "$STATE" = "device" ]; then
-      if [ "$("$ADB_BIN" -s emulator-5554 shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ]; then
-        BOOTED=1
-        break
-      fi
+  echo "=== dexdump on Delta extra classes.dex (if > stock) or zstd Native.load ==="
+  for dex in /tmp/delta_work/unzipped/classes*.dex; do
+    if python3 -c 'import sys; d=open(sys.argv[1],"rb").read(); sys.exit(0 if (b"zstd-jni" in d or b"Delta" in d or b"loadLibrary" in d) else 1)' "$dex"; then
+      echo "--- $(basename "$dex") ---"
+      "$BUILD_TOOLS/dexdump" -d "$dex" 2>/dev/null | grep -B 2 -A 12 -E "Class descriptor.*(zstd|Delta|RobloxApplication|MainActivity)" | head -n 90 || true
     fi
-    sleep 2
   done
-  echo "BOOTED=$BOOTED (waited $((i * 2))s)"
 
-  if [ "$BOOTED" = "1" ]; then
-    echo "ABILIST=$("$ADB_BIN" -s emulator-5554 shell getprop ro.product.cpu.abilist 2>/dev/null | tr -d '\r')"
-    "$ADB_BIN" -s emulator-5554 shell df -h /data 2>/dev/null || true
+  echo "=== Stock vs Delta Manifest diff ==="
+  "$BUILD_TOOLS/aapt2" dump xmltree apk_work/unzipped/AndroidManifest.xml --file AndroidManifest.xml 2>/dev/null > /tmp/m_stock.txt || true
+  python3 - <<'PY'
+import glob, subprocess, os
+bt = os.environ["BUILD_TOOLS"]
+# Dump manifest from unzipped binary AndroidManifest via aapt2? aapt2 dump xmltree needs an apk!
+PY
+  (cd /tmp/delta_work/unzipped && zip -0 -q /tmp/delta_tmp.apk AndroidManifest.xml)
+  (cd apk_work/unzipped && zip -0 -q /tmp/stock_tmp.apk AndroidManifest.xml)
+  "$BUILD_TOOLS/aapt2" dump xmltree /tmp/stock_tmp.apk --file AndroidManifest.xml > /tmp/m_stock.txt 2>&1 || true
+  "$BUILD_TOOLS/aapt2" dump xmltree /tmp/delta_tmp.apk --file AndroidManifest.xml > /tmp/m_delta.txt 2>&1 || true
+  diff -u /tmp/m_stock.txt /tmp/m_delta.txt | head -n 90 || true
 
-    echo "=== TEST 1: EPHS 2.749.1427 on REAL arm64-v8a Android 12 ==="
-    "$ADB_BIN" -s emulator-5554 install -r -g ephs-roblox-2.749.1427.apk 2>&1 || true
-    "$ADB_BIN" -s emulator-5554 shell dumpsys package com.roblox.client | grep -iE "primaryCpuAbi|nativeLibraryDir|versionName" || true
-    "$ADB_BIN" -s emulator-5554 logcat -c || true
-    "$ADB_BIN" -s emulator-5554 shell monkey -p com.roblox.client -c android.intent.category.LAUNCHER 1 2>&1 || true
-    for t in 5 10 15 20 25 30; do
-      sleep 5
-      echo "ephs pid@${t}s=$("$ADB_BIN" -s emulator-5554 shell pidof com.roblox.client 2>/dev/null | tr -d '\r')"
-    done
-    echo "=== EPHS logcat crash buffer ==="
-    "$ADB_BIN" -s emulator-5554 logcat -b crash -d -v time | tail -n 120 || true
-    echo "=== EPHS logcat filtered ==="
-    "$ADB_BIN" -s emulator-5554 logcat -d -v time | grep -iE "EPHS|AndroidRuntime|FATAL|SIGSEGV|SIGABRT|DEBUG|linker|libephs|libroblox|com\.roblox\.client|ANR|ActivityManager.*roblox|crash" | tail -n 180 || true
-
-    # Compare against Stock resigned APK on the same arm64-v8a emulator
-    rm -rf /tmp/stock_dir && cp -a apk_work/unzipped /tmp/stock_dir
-    rm -f /tmp/stock_dir/lib/arm64-v8a/libephs.so
-    unzip -oq apk_work/base.zip "lib/arm64-v8a/libroblox.so" -d /tmp/stock_dir
-    rm -f /tmp/stock_dir/META-INF/*.SF /tmp/stock_dir/META-INF/*.RSA /tmp/stock_dir/META-INF/*.DSA /tmp/stock_dir/META-INF/*.EC /tmp/stock_dir/META-INF/MANIFEST.MF
-    (
-      cd /tmp/stock_dir
-      UNCOMP_LIST=()
-      [ -f resources.arsc ] && UNCOMP_LIST+=(resources.arsc)
-      while IFS= read -r -d '' f; do UNCOMP_LIST+=("${f#./}"); done < <(find . -type f -name "*.so" -print0)
-      zip -0 -q /tmp/stock_unsigned.apk "${UNCOMP_LIST[@]}"
-      zip -qr /tmp/stock_unsigned.apk . -x "resources.arsc" "*.so"
-    )
-    "$BUILD_TOOLS/zipalign" -f -P 16 4 /tmp/stock_unsigned.apk /tmp/stock_aligned.apk 2>/dev/null || "$BUILD_TOOLS/zipalign" -f -p 4 /tmp/stock_unsigned.apk /tmp/stock_aligned.apk
-    "$BUILD_TOOLS/apksigner" sign --ks apk_work/debug.keystore --ks-pass pass:android --key-pass pass:android --v2-signing-enabled true --v3-signing-enabled true --out /tmp/stock_resigned.apk /tmp/stock_aligned.apk
-
-    echo "=== TEST 2: Stock resigned 2.749.1427 on REAL arm64-v8a Android 12 ==="
-    "$ADB_BIN" -s emulator-5554 uninstall com.roblox.client >/dev/null 2>&1 || true
-    "$ADB_BIN" -s emulator-5554 install -r -g /tmp/stock_resigned.apk 2>&1 || true
-    "$ADB_BIN" -s emulator-5554 logcat -c || true
-    "$ADB_BIN" -s emulator-5554 shell monkey -p com.roblox.client -c android.intent.category.LAUNCHER 1 2>&1 || true
-    for t in 5 10 15 20; do
-      sleep 5
-      echo "stock pid@${t}s=$("$ADB_BIN" -s emulator-5554 shell pidof com.roblox.client 2>/dev/null | tr -d '\r')"
-    done
-    echo "=== Stock logcat crash buffer ==="
-    "$ADB_BIN" -s emulator-5554 logcat -b crash -d -v time | tail -n 80 || true
-  else
-    echo "=== emu_arm64.log tail ==="
-    tail -n 60 /tmp/emu_arm64.log || true
-  fi
-  kill "$EMU_PID" 2>/dev/null || true
+  echo "=== libroblox.so relocs check for 0x64c5a08 and eglSwapBuffers ==="
+  "$LLVM_BIN/llvm-readelf" --relocs apk_work/unzipped/lib/arm64-v8a/libroblox.so 2>/dev/null | grep -E "64c5a08|67fc338|eglSwapBuffers" | head -n 30 || true
+  echo "=== libephs.so readelf -l -d ==="
+  "$LLVM_BIN/llvm-readelf" -l -d build/libephs.so 2>/dev/null | head -n 60 || true
   echo '```'
-} > /tmp/ci_arm64.txt
-head -c 58000 /tmp/ci_arm64.txt > /tmp/ci_arm64_post.txt
-gh issue comment 1 --body-file /tmp/ci_arm64_post.txt || true
+} > /tmp/ci_delta_deep.txt
+head -c 58000 /tmp/ci_delta_deep.txt > /tmp/ci_delta_deep_post.txt
+gh issue comment 1 --body-file /tmp/ci_delta_deep_post.txt || true
