@@ -64,10 +64,16 @@ def verify_shader_assets(work_dir: str) -> list[str]:
     if not (found_vulkan and found_glsles3):
         assets_dir = os.path.join(work_dir, "assets")
         top_assets = sorted(os.listdir(assets_dir)) if os.path.isdir(assets_dir) else []
+        all_assets = []
+        if os.path.isdir(assets_dir):
+            for dp, _, fns in os.walk(assets_dir):
+                for fn in fns:
+                    all_assets.append(os.path.relpath(os.path.join(dp, fn), work_dir).replace("\\", "/"))
+        all_assets.sort()
         raise RuntimeError(
             "Missing required Roblox shader packs in APK work dir "
             f"(vulkan_mobile={found_vulkan}, glsles3={found_glsles3}). "
-            f"Top-level assets/: {top_assets}"
+            f"Top-level assets/: {top_assets}; sample assets ({len(all_assets)} total): {all_assets[:60]}"
         )
     return sorted(shader_hits)
 

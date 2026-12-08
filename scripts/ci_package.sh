@@ -1,6 +1,20 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+exec > >(tee /tmp/ci_package.log) 2>&1
+on_err() {
+  local rc=$?
+  {
+    echo "EPHS-CI-ERROR run=${GITHUB_RUN_ID:-unknown} rc=$rc"
+    echo '```'
+    tail -n 120 /tmp/ci_package.log || true
+    echo '```'
+  } > /tmp/ci_err.txt
+  gh issue comment 1 --body-file /tmp/ci_err.txt || true
+  exit "$rc"
+}
+trap on_err ERR
+
 sudo apt-get update && sudo apt-get install -y patchelf unzip zip python3
 mkdir -p apk_work/unzipped apk_work/signed_out
 
