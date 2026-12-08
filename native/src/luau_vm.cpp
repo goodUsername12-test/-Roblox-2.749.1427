@@ -2696,7 +2696,7 @@ void* hooked_dlsym(void* handle, const char* symbol) {
 }
 
 struct alignas(8) RbxIdentityArg {
-    std::uint32_t identity = 2u; // 2 = standard game LocalScript GlobalState slot (0)
+    std::uint32_t identity = 2u;
     std::uint32_t reserved = 0u;
     std::uint64_t ptr0 = 0u;
     std::uint64_t ptr1 = 0u;

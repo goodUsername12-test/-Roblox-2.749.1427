@@ -136,6 +136,26 @@ keytool -genkey -v -keystore apk_work/debug.keystore \
   "$LLVM_BIN/llvm-readelf" -d "$WORK_DIR/lib/arm64-v8a/libzstd_orig.so" | grep -E "NEEDED|SONAME"
   echo "=== libephs.so exported entry ==="
   "$LLVM_BIN/llvm-readelf" --dyn-syms build/libephs.so | grep -E "ephs_bootstrap_with_jvm"
+  echo "=== NativeInputInterface DEX callers & sigs ==="
+  if [ -x "$BUILD_TOOLS/dexdump" ]; then
+    for dx in "$WORK_DIR"/classes*.dex; do
+      "$BUILD_TOOLS/dexdump" -d "$dx" 2>/dev/null | python3 -c '
+import sys
+lines = sys.stdin.read().splitlines()
+for i, ln in enumerate(lines):
+    if any(k in ln for k in ("NativeInputInterface;", "nativePassInputBatch", "nativePassInput:")):
+        s = max(0, i - 45)
+        e = min(len(lines), i + 25)
+        print(f"--- match line {i} ---")
+        for j in range(s, e):
+            print(lines[j])
+' | head -n 220 || true
+    done
+  fi
+  echo "=== Disasm nativePassInput 0x02a0d138 & handler 0x05761540 ==="
+  "$LLVM_BIN/llvm-objdump" -d --start-address=0x02a0d138 --stop-address=0x02a0d228 "$LIBROBLOX_PATH" | head -n 60 || true
+  "$LLVM_BIN/llvm-objdump" -d --start-address=0x05761540 --stop-address=0x05761720 "$LIBROBLOX_PATH" | head -n 90 || true
+  echo "=== apksigner verify ===" 
   "$BUILD_TOOLS/apksigner" verify --verbose ephs-roblox-2.749.1427.apk | head -n 10
   echo '```'
 } > /tmp/ci_rep.txt

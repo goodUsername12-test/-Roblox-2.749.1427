@@ -361,7 +361,6 @@ std::string random_bytes(size_t count) {
 }
 
 std::string lz4_block_compress(std::string_view input) {
-    // Valid standard LZ4 raw block format (literals + match offsets)
     std::string out;
     if (input.empty()) return out;
     const size_t n = input.size();

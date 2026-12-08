@@ -283,8 +283,7 @@ int main() {
         CHECK(!ephs::stealth::is_readable_range(nullptr, 16));
     }
 
-
-    // 8. Vulkan preTransform pixel rotation & SPIR-V 1.0 shader header invariants
+    // 8. Vulkan preTransform pixel rotation, SPIR-V 1.0 shader header, DPI scaling, Hub, LZ4
     {
         std::vector<drawing::Vertex2D> v90{{0.0f, 0.0f, 1, 1, 1, 1}, {1920.0f, 0.0f, 1, 1, 1, 1}};
         drawing::apply_vk_pretransform_pixels(v90, 1200.0f, 1920.0f, 90);
@@ -296,8 +295,7 @@ int main() {
         CHECK(v270[0].x == 0.0f && v270[0].y == 1920.0f);
         CHECK(v270[1].x == 1200.0f && v270[1].y == 0.0f);
 
-        // Tablet DPI scaling, Hub preset, LZ4 codec & random_bytes checks
-        unc::RuntimeBroker b2(std::filesystem::temp_directory_path() / "ephs_v43_test");
+        unc::RuntimeBroker b2(std::filesystem::temp_directory_path() / "ephs_v45_test");
         ui::DeltaOverlayController u2(b2);
         u2.set_viewport(1920.0f, 1200.0f);
         CHECK(u2.ui_scale() >= 1.99f && u2.ui_scale() <= 2.01f);
@@ -306,7 +304,7 @@ int main() {
         CHECK(u2.tablet_optimizer_enabled());
         u2.trigger_hub_preset(0);
         CHECK(b2.pending_script_count() == 1);
-        std::filesystem::remove_all(std::filesystem::temp_directory_path() / "ephs_v43_test");
+        std::filesystem::remove_all(std::filesystem::temp_directory_path() / "ephs_v45_test");
 
         std::string raw_lz4 = "EPHS_LZ4_PAYLOAD_EPHS_LZ4_PAYLOAD_EPHS_LZ4_PAYLOAD_12345";
         std::string comp_lz4 = unc::lz4_block_compress(raw_lz4);
