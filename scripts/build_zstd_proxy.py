@@ -187,8 +187,12 @@ def main():
 
     funcs, objs = extract_exported_funcs(readelf_bin, orig_so)
     print(f"libzstd_orig.so exported: {len(funcs)} FUNC, {len(objs)} OBJECT")
+    known_internal_objs = {"g_debuglevel", "g_ZSTD_threading_useless_symbol"}
+    unexpected_objs = [o for o in objs if o not in known_internal_objs]
+    if unexpected_objs:
+        raise RuntimeError(f"Unsupported OBJECT exports in libzstd_orig.so: {unexpected_objs[:20]}")
     if objs:
-        raise RuntimeError(f"Unsupported OBJECT exports in libzstd_orig.so: {objs[:20]}")
+        print("Allowed internal zstd OBJECT symbols:", objs)
     if len(funcs) == 0:
         raise RuntimeError("No exported FUNC symbols found in libzstd_orig.so")
 
