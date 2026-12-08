@@ -96,5 +96,7 @@ void append_triangle_tris(std::vector<Vertex2D>& verts, Vec2 a, Vec2 b, Vec2 c_p
 void append_quad_tris(std::vector<Vertex2D>& verts, Vec2 a, Vec2 b, Vec2 c_pt, Vec2 d, bool filled, float thickness, Color4 c);
 
 void apply_vk_pretransform_pixels(std::vector<Vertex2D>& verts, float fb_w, float fb_h, int pretransform_deg) noexcept;
+int map_roblox_input_state_to_android_action(int rbx_event_type) noexcept;
+void scale_roblox_input_coords(float in_x, float in_y, int view_w, int view_h, float vp_w, float vp_h, float& out_x, float& out_y) noexcept;
 
 }  // namespace ephs::drawing

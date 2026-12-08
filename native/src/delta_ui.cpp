@@ -535,7 +535,9 @@ bool DeltaOverlayController::on_touch(int raw_action, float x, float y) {
     const float s = ui_scale_locked();
     if (!expanded_) {
         Rect pill = floating_pill_rect_locked();
-        if (action == kActionDown && pill.contains(x, y)) {
+        const float pad = 8.0f * s;
+        const Rect hit_pill{pill.x - pad, pill.y - pad, pill.w + pad * 2.0f, pill.h + pad * 2.0f};
+        if (action == kActionDown && hit_pill.contains(x, y)) {
             dragging_pill_ = true;
             pill_drag_moved_ = false;
             drag_dx_ = x - pill_x_;

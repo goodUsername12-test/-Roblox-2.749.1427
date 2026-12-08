@@ -207,4 +207,28 @@ void apply_vk_pretransform_pixels(std::vector<Vertex2D>& verts, float fb_w, floa
     }
 }
 
+int map_roblox_input_state_to_android_action(int rbx_event_type) noexcept {
+    // Verified from classes2.dex Lpk/f;: 0 = DOWN, 1 = MOVE, 2 = UP/CANCEL
+    if (rbx_event_type == 0) return 0; // ACTION_DOWN
+    if (rbx_event_type == 1) return 2; // ACTION_MOVE
+    if (rbx_event_type == 2) return 1; // ACTION_UP
+    return -1;
+}
+
+void scale_roblox_input_coords(float in_x, float in_y, int view_w, int view_h,
+                               float vp_w, float vp_h, float& out_x, float& out_y) noexcept {
+    if (!std::isfinite(in_x) || !std::isfinite(in_y)) {
+        out_x = 0.0f;
+        out_y = 0.0f;
+        return;
+    }
+    if (view_w > 0 && view_h > 0 && vp_w > 0.0f && vp_h > 0.0f) {
+        out_x = in_x * (vp_w / static_cast<float>(view_w));
+        out_y = in_y * (vp_h / static_cast<float>(view_h));
+    } else {
+        out_x = in_x;
+        out_y = in_y;
+    }
+}
+
 }  // namespace ephs::drawing

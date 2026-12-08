@@ -29,6 +29,7 @@ def main():
         (0x02303cd4, "stp\tx29, x30"),
         (0x023077ac, "stp\tx29, x30"),
         (0x030d812c, "stp\tx29, x30"),
+        (0x02a0d138, "sub\tsp, sp"),
         (0x02a0d228, "sub\tsp, sp"),
     ]
     if not all(check_first_insn(objdump_bin, so_path, va, sub) for va, sub in checks):

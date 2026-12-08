@@ -126,6 +126,9 @@ inline constexpr ResolvedRva kFnScriptContextSpawn{
 inline constexpr ResolvedRva kFnLuaToThread{
     0x023aaf1c, "dumps/disasm_luau.txt (checks TValue::tt == 9 at +0xc)", true
 };
+inline constexpr ResolvedRva kFnNativePassInput{
+    0x02a0d138, "CI Run #62 llvm-objdump & classes2.dex Lpk/f; (JNI sig (IFFIII)V)", true
+};
 inline constexpr ResolvedRva kFnNativePassInputBatch{
     0x02a0d228, "CI Run #13 llvm-objdump & Run #15 dexdump (JNI sig ([I[FIIII)V)", true
 };
