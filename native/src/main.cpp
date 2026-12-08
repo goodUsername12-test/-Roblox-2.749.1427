@@ -72,6 +72,9 @@ void bootstrap_thread() {
 #ifdef __ANDROID__
 __attribute__((constructor, visibility("hidden")))
 void ephs_module_init() {
+#ifdef EPHS_DEBUG_LOG
+    __android_log_print(ANDROID_LOG_INFO, "EPHS", "ephs_module_init entered");
+#endif
     std::thread(bootstrap_thread).detach();
 }
 #endif
