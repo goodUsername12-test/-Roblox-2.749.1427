@@ -51,6 +51,7 @@ FnEglSwapBuffers g_orig_egl_swap = nullptr;
 using FnNativePassInputBatch = void (*)(JNIEnv*, jclass, jintArray, jfloatArray, jint, jint, jint, jint);
 std::uintptr_t g_orig_input_addr = 0;
 std::atomic<bool> g_input_hook_done{false};
+std::atomic<bool> g_egl_swap_seen{false};
 std::atomic<int> g_input_hook_attempts{0};
 std::mutex g_input_hook_mu;
 
@@ -233,9 +234,19 @@ void elevate_lua_state(void* L, std::uint32_t identity, std::uint64_t caps) noex
 }
 
 std::string read_lua_str(void* L, int idx) {
-    std::size_t len = 0;
-    const char* s = g_lua.lua_tolstring(L, idx, &len);
-    return (s && len > 0) ? std::string(s, len) : std::string();
+    if (!L || !g_lua.valid || !g_lua.lua_index2addr) return {};
+    void* tv = g_lua.lua_index2addr(L, idx);
+    if (!stealth::is_readable_memory(tv, 16)) return {};
+    const int tt = *reinterpret_cast<const int*>(reinterpret_cast<std::uintptr_t>(tv) + 0x0c);
+    if (tt != kLuaTString) return {};
+    const void* ts = *reinterpret_cast<const void* const*>(tv);
+    if (!stealth::is_readable_memory(ts, config::kTStringDataOffset + 1)) return {};
+    const auto ts_addr = reinterpret_cast<std::uintptr_t>(ts);
+    const std::uint32_t len = *reinterpret_cast<const std::uint32_t*>(ts_addr + config::kTStringLenOffset);
+    if (len == 0 || len > (16u * 1024u * 1024u)) return {};
+    const char* data = reinterpret_cast<const char*>(ts_addr + config::kTStringDataOffset);
+    if (!stealth::is_readable_memory(data, len < 256u ? len : 256u)) return {};
+    return std::string(data, len);
 }
 
 bool read_lua_bool(void* L, int idx) noexcept {
@@ -873,24 +884,29 @@ void register_unc_environment(void* L) {
 
 int unc_register_entry(void* L) {
     if (!L || !g_lua.valid) return 0;
-    std::uintptr_t gt_tbl = 0;
-    std::uint8_t prev_ro = 0;
-    g_lua.lua_pushvalue(L, kLuaGlobalsIndex);
-    if (void* tv = g_lua.lua_index2addr(L, -1)) {
-        if (*reinterpret_cast<const int*>(reinterpret_cast<std::uintptr_t>(tv) + 0x0c) == kLuaTTable) {
-            gt_tbl = *reinterpret_cast<const std::uintptr_t*>(tv);
-            if (gt_tbl) {
-                auto* ro_ptr = reinterpret_cast<std::uint8_t*>(gt_tbl + config::kTableReadOnlyOffset);
-                prev_ro = *ro_ptr;
-                *ro_ptr = 0;
+    auto unlock_table = [&](int pseudo_idx, std::uintptr_t& out_tbl, std::uint8_t& out_ro) {
+        out_tbl = 0;
+        out_ro = 0;
+        if (void* tv = g_lua.lua_index2addr(L, pseudo_idx)) {
+            if (stealth::is_readable_memory(tv, 16) &&
+                *reinterpret_cast<const int*>(reinterpret_cast<std::uintptr_t>(tv) + 0x0c) == kLuaTTable) {
+                const auto tbl = *reinterpret_cast<const std::uintptr_t*>(tv);
+                if (stealth::is_readable_memory(reinterpret_cast<const void*>(tbl), config::kTableReadOnlyOffset + 1)) {
+                    auto* ro_ptr = reinterpret_cast<std::uint8_t*>(tbl + config::kTableReadOnlyOffset);
+                    out_tbl = tbl;
+                    out_ro = *ro_ptr;
+                    *ro_ptr = 0;
+                }
             }
         }
-    }
-    g_lua.lua_settop(L, -2);
+    };
+    std::uintptr_t gt_tbl = 0, reg_tbl = 0;
+    std::uint8_t gt_ro = 0, reg_ro = 0;
+    unlock_table(kLuaGlobalsIndex, gt_tbl, gt_ro);
+    unlock_table(kLuaRegistryIndex, reg_tbl, reg_ro);
     register_unc_environment(L);
-    if (gt_tbl) {
-        *reinterpret_cast<std::uint8_t*>(gt_tbl + config::kTableReadOnlyOffset) = prev_ro;
-    }
+    if (gt_tbl) *reinterpret_cast<std::uint8_t*>(gt_tbl + config::kTableReadOnlyOffset) = gt_ro;
+    if (reg_tbl) *reinterpret_cast<std::uint8_t*>(reg_tbl + config::kTableReadOnlyOffset) = reg_ro;
     return 0;
 }
 
@@ -990,7 +1006,7 @@ struct GlOverlayProgram {
     void ensure_ready() {
         EGLContext cur_ctx = eglGetCurrentContext();
         if (cur_ctx == EGL_NO_CONTEXT) return;
-        if (cur_ctx != ctx) {
+        if (cur_ctx != ctx || (program != 0 && !glIsProgram(program))) {
             program = 0;
             vbo = 0;
             overlay_vao = 0;
@@ -1167,6 +1183,7 @@ struct GlOverlayProgram {
         if (prev_cull) glEnable(GL_CULL_FACE);
         if (prev_scissor) glEnable(GL_SCISSOR_TEST);
         if (prev_stencil) glEnable(0x0B90);
+        for (int i = 0; i < 8 && glGetError() != GL_NO_ERROR; ++i) {}
     }
 };
 
@@ -1259,6 +1276,7 @@ EGLBoolean hooked_egl_swap_buffers(EGLDisplay dpy, EGLSurface surf) {
         eglQuerySurface(dpy, surf, EGL_WIDTH, &w);
         eglQuerySurface(dpy, surf, EGL_HEIGHT, &h);
         if (w >= 64 && h >= 64) {
+            g_egl_swap_seen.store(true, std::memory_order_release);
             g_ui->set_viewport(static_cast<float>(w), static_cast<float>(h));
             std::vector<drawing::Vertex2D> verts;
             verts.reserve(1024);
@@ -1307,31 +1325,75 @@ struct alignas(8) RbxIdentityArg {
     std::uint64_t ptr1 = 0u;
 };
 
-bool is_plausible_ptr(const void* p) noexcept {
-    const auto v = reinterpret_cast<std::uintptr_t>(p);
-    return v >= 0x10000ULL && (v & 0x7ULL) == 0;
-}
-
 int hooked_waiting_hybrid_step(void* job, void* stats) {
     const int step_ret = g_orig_waiting_step ? g_orig_waiting_step(job, stats) : 1;
     if (!job || !g_lua.valid || !g_active_engine) return step_ret;
+    if (!g_egl_swap_seen.load(std::memory_order_acquire)) return step_ret;
 
-    void* sc = *reinterpret_cast<void**>(
-        reinterpret_cast<std::uintptr_t>(job) + config::kWaitingHybridJobScriptContextOffset);
-    void* sc_ctrl = *reinterpret_cast<void**>(
-        reinterpret_cast<std::uintptr_t>(job) + config::kWaitingHybridJobScriptContextOffset + sizeof(void*));
-    if (!is_plausible_ptr(sc) || !is_plausible_ptr(sc_ctrl)) return step_ret;
+    static std::mutex s_cache_mu;
+    static void* s_last_job = nullptr;
+    static void* s_last_sc = nullptr;
+    static void* s_last_L = nullptr;
+
+    const auto job_addr = reinterpret_cast<std::uintptr_t>(job);
+    void* sc = nullptr;
+    {
+        std::lock_guard<std::mutex> clk(s_cache_mu);
+        if (job == s_last_job && s_last_sc != nullptr) {
+            sc = *reinterpret_cast<void**>(job_addr + config::kWaitingHybridJobScriptContextOffset);
+        }
+    }
+    if (!sc) {
+        if (!stealth::is_readable_memory(
+                reinterpret_cast<const void*>(job_addr + config::kWaitingHybridJobScriptContextOffset),
+                sizeof(void*) * 2)) {
+            return step_ret;
+        }
+        void* sc_cand = *reinterpret_cast<void**>(job_addr + config::kWaitingHybridJobScriptContextOffset);
+        void* sc_ctrl = *reinterpret_cast<void**>(job_addr + config::kWaitingHybridJobScriptContextOffset + sizeof(void*));
+        if (!stealth::is_readable_memory(sc_cand, sizeof(void*)) ||
+            !stealth::is_readable_memory(sc_ctrl, sizeof(void*))) {
+            return step_ret;
+        }
+        const auto sc_addr = reinterpret_cast<std::uintptr_t>(sc_cand);
+        if (!stealth::is_readable_memory(
+                reinterpret_cast<const void*>(sc_addr + config::kScriptContextShutdownFlagOffset),
+                sizeof(std::int32_t))) {
+            return step_ret;
+        }
+        sc = sc_cand;
+        std::lock_guard<std::mutex> clk(s_cache_mu);
+        s_last_job = job;
+        s_last_sc = sc;
+        s_last_L = nullptr;
+    }
 
     const auto shutdown_flag = *reinterpret_cast<const std::int32_t*>(
         reinterpret_cast<std::uintptr_t>(sc) + config::kScriptContextShutdownFlagOffset);
-    if (shutdown_flag < 0 || shutdown_flag >= 3) return step_ret;
+    if (shutdown_flag < 0 || shutdown_flag >= 3) {
+        std::lock_guard<std::mutex> clk(s_cache_mu);
+        if (s_last_sc == sc) { s_last_sc = nullptr; s_last_L = nullptr; }
+        return step_ret;
+    }
 
     static constexpr RbxIdentityArg kGameIdentity{2u, 0u, 0u, 0u};
     static constexpr std::array<void*, 2> kNullScriptSp{nullptr, nullptr};
     void* L = g_lua.script_ctx_open_state(sc, &kGameIdentity, kNullScriptSp.data());
-    if (!is_plausible_ptr(L)) return step_ret;
+    if (!L) return step_ret;
 
-    if (!is_plausible_ptr(g_lua.get_extraspace(L))) return step_ret;
+    bool need_probe = true;
+    {
+        std::lock_guard<std::mutex> clk(s_cache_mu);
+        if (L == s_last_L) need_probe = false;
+    }
+    if (need_probe) {
+        if (!stealth::is_readable_memory(L, 0x80)) return step_ret;
+        void* es = g_lua.get_extraspace(L);
+        if (!stealth::is_readable_memory(es, 0x40)) return step_ret;
+        std::lock_guard<std::mutex> clk(s_cache_mu);
+        s_last_L = L;
+    }
+
     g_active_engine->on_luau_thread_tick(L);
     return step_ret;
 }
@@ -1372,11 +1434,12 @@ void ExecutorEngine::on_luau_thread_tick(void* lua_state) {
     if (g_lua.valid) {
         if (std::find(g_registered_vm_states.begin(), g_registered_vm_states.end(), lua_state) ==
             g_registered_vm_states.end()) {
-            if (register_unc_protected(lua_state)) {
-                if (g_registered_vm_states.size() >= 16) {
-                    g_registered_vm_states.erase(g_registered_vm_states.begin());
-                }
-                g_registered_vm_states.push_back(lua_state);
+            const bool ok = register_unc_protected(lua_state);
+            if (g_registered_vm_states.size() >= 16) {
+                g_registered_vm_states.erase(g_registered_vm_states.begin());
+            }
+            g_registered_vm_states.push_back(lua_state);
+            if (ok) {
                 broker_.log("INFO", "Registered UNC environment on active Luau VM.");
             }
         }

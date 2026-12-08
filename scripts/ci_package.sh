@@ -133,13 +133,3 @@ keytool -genkey -v -keystore apk_work/debug.keystore \
 } > /tmp/ci_rep.txt
 gh issue comment 1 --body-file /tmp/ci_rep.txt || true
 
-{
-  echo "EPHS-LUAU-VERIFY run=$GITHUB_RUN_ID"
-  echo '```'
-  echo "=== libroblox.so FLAGS / BIND_NOW ==="
-  "$LLVM_BIN/llvm-readelf" -d "$LIBROBLOX_PATH" | grep -E "FLAGS|BIND_NOW|PLTREL|JMPREL" || true
-  head -c 56000 /tmp/luau_verify.txt
-  echo ""
-  echo '```'
-} > /tmp/ci_luau_verify.txt
-gh issue comment 1 --body-file /tmp/ci_luau_verify.txt || true

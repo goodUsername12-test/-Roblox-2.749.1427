@@ -139,7 +139,9 @@ inline constexpr std::uintptr_t kScriptContextShutdownFlagOffset = 0x14e0;
 // Verified struct field offsets from disassembly
 inline constexpr std::uintptr_t kLuaStateExtraSpaceOffset = 0x10;
 inline constexpr std::uintptr_t kLuaStateTopOffset = 0x60;
-inline constexpr std::uintptr_t kTableReadOnlyOffset = 0x04;
+inline constexpr std::uintptr_t kTableReadOnlyOffset = 0x04; // Verified Run #31 luaV_settable
+inline constexpr std::uintptr_t kTStringLenOffset = 0x14;    // Verified Run #49 luaS_newlstr
+inline constexpr std::uintptr_t kTStringDataOffset = 0x18;   // Verified Run #49 luaS_newlstr
 inline constexpr std::uintptr_t kSecCtxIdentityOffset = 0x00;
 inline constexpr std::uintptr_t kSecCtxCapsOffset = 0x28;
 
