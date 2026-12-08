@@ -1198,8 +1198,6 @@ EGLBoolean hooked_egl_swap_buffers(EGLDisplay dpy, EGLSurface surf) {
             g_gl_overlay.draw_vertices(verts, static_cast<float>(w), static_cast<float>(h));
         }
     }
-    static std::atomic<int> s_swap_logs{0};
-    if (s_swap_logs.fetch_add(1, std::memory_order_relaxed) < 2) EPHS_LOGI("eglSwapBuffers dpy=%p surf=%p", (void*)dpy, (void*)surf);
     return g_orig_egl_swap ? g_orig_egl_swap(dpy, surf) : EGL_FALSE;
 }
 
@@ -1229,13 +1227,9 @@ int hooked_waiting_hybrid_step(void* job, void* stats) {
         reinterpret_cast<std::uintptr_t>(sc) + config::kScriptContextShutdownFlagOffset);
     if (shutdown_flag < 0 || shutdown_flag >= 3) return step_ret;
 
-    static std::atomic<int> s_step_logs{0};
-    const int slog = s_step_logs.fetch_add(1, std::memory_order_relaxed);
-    if (slog < 3) EPHS_LOGI("waiting_step job=%p sc=%p shut=%d", job, sc, shutdown_flag);
     static constexpr RbxIdentityArg kGameIdentity{2u, 0u, 0u, 0u};
     static constexpr std::array<void*, 2> kNullScriptSp{nullptr, nullptr};
     void* L = g_lua.script_ctx_open_state(sc, &kGameIdentity, kNullScriptSp.data());
-    if (slog < 3) EPHS_LOGI("openState -> L=%p", L);
     if (!is_plausible_ptr(L)) return step_ret;
 
     if (!is_plausible_ptr(g_lua.get_extraspace(L))) return step_ret;

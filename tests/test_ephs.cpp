@@ -255,6 +255,15 @@ int main() {
         std::filesystem::remove_all(tmp, ec);
     }
 
+    // ARM64 userspace pointer validation (including Roblox openState obfuscated-null 0 - slot_lo)
+    CHECK(!ephs::stealth::is_plausible_arm64_user_ptr(0));
+    CHECK(!ephs::stealth::is_plausible_arm64_user_ptr(0x1000));
+    CHECK(!ephs::stealth::is_plausible_arm64_user_ptr(0x0000007200001003ULL));
+    CHECK(!ephs::stealth::is_plausible_arm64_user_ptr(0x8C4012808C401280ULL));
+    CHECK(!ephs::stealth::is_plausible_arm64_user_ptr(0x0000128000001280ULL));
+    CHECK(!ephs::stealth::is_plausible_arm64_user_ptr(0xFFFF000012340000ULL));
+    CHECK(ephs::stealth::is_plausible_arm64_user_ptr(0x00000072A4100800ULL));
+
     std::cout << "EPHS host test summary: " << g_passed << " passed, " << g_failed << " failed.\n";
     return g_failed == 0 ? 0 : 1;
 }

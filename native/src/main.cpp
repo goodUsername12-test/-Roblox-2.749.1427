@@ -4,18 +4,19 @@
 
 #include <chrono>
 #include <memory>
+#include <mutex>
 #include <thread>
 
 #ifdef __ANDROID__
 #include <dlfcn.h>
 #include <jni.h>
-#include <android/log.h>
 #endif
 
 namespace {
 
 std::unique_ptr<ephs::unc::RuntimeBroker> g_broker_ptr;
 std::unique_ptr<ephs::vm::ExecutorEngine> g_engine_ptr;
+std::once_flag g_boot_once;
 
 #ifdef __ANDROID__
 JavaVM* discover_java_vm() noexcept {
@@ -49,32 +50,46 @@ JavaVM* discover_java_vm() noexcept {
 
 void bootstrap_thread() {
 #ifdef __ANDROID__
-    // Wait briefly so libroblox.so finishes dlopen/RELRO and Application/ART initialization
-    for (int i = 0; i < 100; ++i) {
-        if (JavaVM* vm = discover_java_vm()) {
-            ephs::android::set_java_vm(vm);
-            break;
+    if (!ephs::android::get_java_vm()) {
+        for (int i = 0; i < 100; ++i) {
+            if (JavaVM* vm = ephs::android::get_java_vm()) {
+                (void)vm;
+                break;
+            }
+            if (JavaVM* vm = discover_java_vm()) {
+                ephs::android::set_java_vm(vm);
+                break;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
         }
-        std::this_thread::sleep_for(std::chrono::milliseconds(50));
     }
     std::this_thread::sleep_for(std::chrono::milliseconds(300));
 #endif
-    __android_log_print(ANDROID_LOG_INFO, "EPHS", "bootstrap_thread: jvm=%p", (void*)ephs::android::get_java_vm());
     auto init_st = ephs::android::initialize_storage_paths(false);
-    __android_log_print(ANDROID_LOG_INFO, "EPHS", "storage=%s", init_st.resolved_root_dir.c_str());
     g_broker_ptr = std::make_unique<ephs::unc::RuntimeBroker>(init_st.resolved_root_dir);
     g_engine_ptr = std::make_unique<ephs::vm::ExecutorEngine>(*g_broker_ptr);
     g_engine_ptr->start();
 }
 
+void ensure_bootstrap_started() {
+    std::call_once(g_boot_once, []() {
+        std::thread(bootstrap_thread).detach();
+    });
+}
+
 }  // namespace
 
 #ifdef __ANDROID__
+extern "C" __attribute__((visibility("default")))
+void ephs_bootstrap_with_jvm(JavaVM* vm) {
+    if (vm) {
+        ephs::android::set_java_vm(vm);
+    }
+    ensure_bootstrap_started();
+}
+
 __attribute__((constructor, visibility("hidden")))
 void ephs_module_init() {
-#ifdef EPHS_DEBUG_LOG
-    __android_log_print(ANDROID_LOG_INFO, "EPHS", "ephs_module_init entered");
-#endif
-    std::thread(bootstrap_thread).detach();
+    ensure_bootstrap_started();
 }
 #endif

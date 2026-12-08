@@ -39,18 +39,41 @@ else
 fi
 
 LIBROBLOX_PATH="$WORK_DIR/lib/arm64-v8a/libroblox.so"
-if [ ! -f "$LIBROBLOX_PATH" ]; then
-  echo "ERROR: lib/arm64-v8a/libroblox.so not found"
+LIBZSTD_PATH="$WORK_DIR/lib/arm64-v8a/libzstd-jni-1.5.7-6.so"
+if [ ! -f "$LIBROBLOX_PATH" ] || [ ! -f "$LIBZSTD_PATH" ]; then
+  echo "ERROR: Missing lib/arm64-v8a/libroblox.so or libzstd-jni-1.5.7-6.so"
   exit 1
 fi
 
+# Verify stock libroblox.so prologues and record SHA-256 (must remain 100% unmodified)
 python3 scripts/analyze_libroblox.py "$LIBROBLOX_PATH" "$LLVM_BIN/llvm-objdump"
+STOCK_ROBLOX_SHA256=$(sha256sum "$LIBROBLOX_PATH" | awk '{print $1}')
+echo "Stock libroblox.so SHA-256: $STOCK_ROBLOX_SHA256"
 
 rm -f "$WORK_DIR"/META-INF/*.SF "$WORK_DIR"/META-INF/*.RSA "$WORK_DIR"/META-INF/*.DSA \
       "$WORK_DIR"/META-INF/*.EC "$WORK_DIR"/META-INF/MANIFEST.MF
 
+# Ship arm64-v8a only (matches Delta packaging, cuts APK size ~50%, prevents non-arm64 ABI selection)
+rm -rf "$WORK_DIR/lib/armeabi-v7a" "$WORK_DIR/lib/x86_64" "$WORK_DIR/lib/x86"
+
+# Install libephs.so and replace libzstd-jni-1.5.7-6.so with a full-forwarding proxy -> libzstd_orig.so
 cp build/libephs.so "$WORK_DIR/lib/arm64-v8a/libephs.so"
-patchelf --add-needed libephs.so "$LIBROBLOX_PATH"
+mv "$LIBZSTD_PATH" "$WORK_DIR/lib/arm64-v8a/libzstd_orig.so"
+patchelf --set-soname libzstd_orig.so "$WORK_DIR/lib/arm64-v8a/libzstd_orig.so"
+
+python3 scripts/build_zstd_proxy.py \
+  "$WORK_DIR/lib/arm64-v8a/libzstd_orig.so" \
+  "$LIBZSTD_PATH" \
+  "$LLVM_BIN/aarch64-linux-android26-clang" \
+  "$LLVM_BIN/llvm-readelf"
+
+# Assert libroblox.so on disk is 100% bit-for-bit unmodified
+FINAL_ROBLOX_SHA256=$(sha256sum "$LIBROBLOX_PATH" | awk '{print $1}')
+if [ "$STOCK_ROBLOX_SHA256" != "$FINAL_ROBLOX_SHA256" ]; then
+  echo "ERROR: libroblox.so SHA-256 changed!"
+  exit 1
+fi
+echo "Confirmed libroblox.so SHA-256 unchanged: $FINAL_ROBLOX_SHA256"
 
 (
   cd "$WORK_DIR"
@@ -93,13 +116,19 @@ keytool -genkey -v -keystore apk_work/debug.keystore \
 {
   echo "EPHS-CI-REPORT run=$GITHUB_RUN_ID apk=ephs-roblox-2.749.1427.apk status=VERIFIED"
   echo '```'
-  ls -lh build/libephs.so ephs-roblox-2.749.1427.apk
+  ls -lh build/libephs.so "$LIBZSTD_PATH" "$WORK_DIR/lib/arm64-v8a/libzstd_orig.so" ephs-roblox-2.749.1427.apk
+  echo "libroblox.so SHA-256 (UNMODIFIED): $FINAL_ROBLOX_SHA256"
   "$BUILD_TOOLS/aapt2" dump badging ephs-roblox-2.749.1427.apk | head -n 8
-  unzip -lv ephs-roblox-2.749.1427.apk | grep -E "resources\.arsc|lib/arm64-v8a/(libroblox|libephs)\.so"
-  readelf -d "$LIBROBLOX_PATH" | grep NEEDED
+  unzip -lv ephs-roblox-2.749.1427.apk | grep -E "resources\.arsc|lib/arm64-v8a/(libroblox|libephs|libzstd).*\.so"
+  echo "=== libroblox.so NEEDED (untouched) ==="
+  "$LLVM_BIN/llvm-readelf" -d "$LIBROBLOX_PATH" | grep -E "NEEDED|SONAME"
+  echo "=== libzstd-jni-1.5.7-6.so proxy NEEDED/SONAME ==="
+  "$LLVM_BIN/llvm-readelf" -d "$LIBZSTD_PATH" | grep -E "NEEDED|SONAME"
+  echo "=== libzstd_orig.so SONAME ==="
+  "$LLVM_BIN/llvm-readelf" -d "$WORK_DIR/lib/arm64-v8a/libzstd_orig.so" | grep -E "NEEDED|SONAME"
+  echo "=== libephs.so exported entry ==="
+  "$LLVM_BIN/llvm-readelf" --dyn-syms build/libephs.so | grep -E "ephs_bootstrap_with_jvm"
   "$BUILD_TOOLS/apksigner" verify --verbose ephs-roblox-2.749.1427.apk | head -n 10
   echo '```'
 } > /tmp/ci_rep.txt
 gh issue comment 1 --body-file /tmp/ci_rep.txt || true
-
-bash scripts/ci_diagnose.sh

@@ -23,7 +23,6 @@ target_compile_options(ephs PRIVATE
     -ffunction-sections
     -fdata-sections
     -fno-rtti
-    -DEPHS_DEBUG_LOG
     -Wall
     -Wextra
     -Wpedantic

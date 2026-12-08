@@ -2,6 +2,11 @@
 #include "ephs/config_2_749_1427.hpp"
 
 #include <cstring>
+#include <mutex>
+#ifdef __ANDROID__
+#include <fcntl.h>
+#include <unistd.h>
+#endif
 
 #ifdef __ANDROID__
 #include <elf.h>
@@ -24,6 +29,48 @@ bool validate_elf64_aarch64_header(const std::uint8_t* data, size_t len) noexcep
 
 bool is_rva_in_text(std::uintptr_t rva, std::uintptr_t text_start, std::uintptr_t text_end) noexcept {
     return text_end > text_start && rva >= text_start && rva < text_end;
+}
+
+
+bool is_plausible_arm64_user_ptr(std::uintptr_t addr) noexcept {
+    if (addr < 0x10000ULL) return false;
+    if ((addr & 0x7ULL) != 0ULL) return false;
+    // Reject non-canonical upper bits (Android ARM64 userspace VAs fit in 48 bits; TBI tags are cleared or small)
+    if ((addr >> 48) != 0ULL) return false;
+    // Reject Roblox obfuscated-null pattern (0 - slot_lo in both low32 and high32 halves)
+    const std::uint64_t lo = static_cast<std::uint64_t>(addr) & 0xFFFFFFFFULL;
+    const std::uint64_t hi = static_cast<std::uint64_t>(addr) >> 32;
+    if (hi != 0ULL && lo == hi) return false;
+    return true;
+}
+
+bool is_readable_memory(const void* addr, std::size_t len) noexcept {
+    if (!addr || len == 0 || len > 4096) return false;
+    if (!is_plausible_arm64_user_ptr(reinterpret_cast<std::uintptr_t>(addr))) return false;
+#ifdef __ANDROID__
+    static std::mutex probe_mu;
+    static int pfd[2] = {-1, -1};
+    std::lock_guard<std::mutex> lk(probe_mu);
+    if (pfd[0] < 0) {
+        if (pipe2(pfd, O_NONBLOCK | O_CLOEXEC) != 0) {
+            pfd[0] = pfd[1] = -1;
+            return false;
+        }
+    }
+    const ssize_t wr = write(pfd[1], addr, len);
+    if (wr <= 0) return false;
+    char drain[256];
+    std::size_t rem = static_cast<std::size_t>(wr);
+    while (rem > 0) {
+        const std::size_t chunk = rem < sizeof(drain) ? rem : sizeof(drain);
+        const ssize_t rd = read(pfd[0], drain, chunk);
+        if (rd <= 0) break;
+        rem -= static_cast<std::size_t>(rd);
+    }
+    return static_cast<std::size_t>(wr) == len;
+#else
+    return true;
+#endif
 }
 
 std::uintptr_t resolve_elf_dyn_ptr(std::uintptr_t module_base, std::uintptr_t module_size, std::uintptr_t raw_val) noexcept {
