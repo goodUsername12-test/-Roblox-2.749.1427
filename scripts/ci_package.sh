@@ -136,27 +136,22 @@ keytool -genkey -v -keystore apk_work/debug.keystore \
   "$LLVM_BIN/llvm-readelf" -d "$WORK_DIR/lib/arm64-v8a/libzstd_orig.so" | grep -E "NEEDED|SONAME"
   echo "=== libephs.so exported entry ==="
   "$LLVM_BIN/llvm-readelf" --dyn-syms build/libephs.so | grep -E "ephs_bootstrap_with_jvm"
-  echo "=== NativeInputInterface DEX methods & invoke-static callers ==="
+  echo "=== NativeInputInterface Touch Callers (nativePassInput / nativePassInputBatch) ==="
   if [ -x "$BUILD_TOOLS/dexdump" ]; then
     for dx in "$WORK_DIR"/classes*.dex; do
       "$BUILD_TOOLS/dexdump" -d "$dx" 2>/dev/null | python3 -c '
 import sys
 lines = sys.stdin.read().splitlines()
 for i, ln in enumerate(lines):
-    if "Class descriptor" in ln and "Lcom/roblox/engine/jni/NativeInputInterface;" in ln:
-        print("=== CLASS DEF ===")
-        for j in range(i, min(len(lines), i + 120)):
+    if "invoke-static" in ln and ("nativePassInput:" in ln or "nativePassInputBatch:" in ln):
+        print(f"=== TOUCH CALLER @ {i} ===")
+        for j in range(max(0, i - 140), min(len(lines), i + 25)):
             print(lines[j])
-    elif "invoke-static" in ln and "NativeInputInterface;.nativePass" in ln:
-        print(f"=== CALLER @ {i} ===")
-        for j in range(max(0, i - 75), min(len(lines), i + 15)):
-            print(lines[j])
-' | head -n 360 || true
+' | head -n 340 || true
     done
   fi
-  echo "=== Disasm 0x05761670..0x057617b0 & 0x05769380..0x05769460 ==="
-  "$LLVM_BIN/llvm-objdump" -d --start-address=0x05761670 --stop-address=0x057617b0 "$LIBROBLOX_PATH" | head -n 90 || true
-  "$LLVM_BIN/llvm-objdump" -d --start-address=0x05769380 --stop-address=0x05769460 "$LIBROBLOX_PATH" | head -n 60 || true
+  echo "=== Disasm 0x057617a0..0x057619a0 (event_type switch) ==="
+  "$LLVM_BIN/llvm-objdump" -d --start-address=0x057617a0 --stop-address=0x057619a0 "$LIBROBLOX_PATH" | head -n 110 || true
   echo "=== apksigner verify ===" 
   "$BUILD_TOOLS/apksigner" verify --verbose ephs-roblox-2.749.1427.apk | head -n 10
   echo '```'
