@@ -704,6 +704,126 @@ int unc_xor_cipher(void* L) {
     return 1;
 }
 
+
+constexpr int kLuaUpvalue1 = -10003;
+std::atomic<double> g_fps_cap{60.0};
+
+int unc_lz4compress(void* L) {
+    std::string out = unc::lz4_block_compress(read_lua_str(L, 1));
+    g_lua.lua_pushlstring(L, out.data(), out.size());
+    return 1;
+}
+
+int unc_lz4decompress(void* L) {
+    std::string comp = read_lua_str(L, 1);
+    bool ok = false;
+    double raw_sz = read_lua_number(L, 2, &ok);
+    if (!ok || raw_sz < 0.0 || raw_sz > 33554432.0) {
+        g_lua.lua_pushnil(L);
+        return 1;
+    }
+    auto dec = unc::lz4_block_decompress(comp, static_cast<std::size_t>(raw_sz));
+    if (!dec.has_value()) {
+        g_lua.lua_pushnil(L);
+        return 1;
+    }
+    g_lua.lua_pushlstring(L, dec->data(), dec->size());
+    return 1;
+}
+
+int unc_crypt_genbytes(void* L) {
+    bool ok = false;
+    double n = read_lua_number(L, 1, &ok);
+    std::size_t cnt = (ok && n > 0.0 && n <= 4096.0) ? static_cast<std::size_t>(n) : 16u;
+    std::string raw = unc::random_bytes(cnt);
+    g_lua.lua_pushlstring(L, raw.data(), raw.size());
+    return 1;
+}
+
+int unc_crypt_genkey(void* L) {
+    std::string raw = unc::random_bytes(32u);
+    std::string b64 = unc::base64_encode(raw);
+    g_lua.lua_pushlstring(L, b64.data(), b64.size());
+    return 1;
+}
+
+int unc_setfpscap(void* L) {
+    bool ok = false;
+    double fps = read_lua_number(L, 1, &ok);
+    if (ok && fps >= 0.0 && fps <= 1000.0) {
+        g_fps_cap.store(fps == 0.0 ? 240.0 : fps, std::memory_order_release);
+    }
+    return 0;
+}
+
+int unc_getfpscap(void* L) {
+    g_lua.lua_pushnumber(L, g_fps_cap.load(std::memory_order_acquire));
+    return 1;
+}
+
+int unc_console_push(void* L) {
+    if (!g_broker) return 0;
+    std::string lvl = read_lua_str(L, 1);
+    std::string msg = read_lua_str(L, 2);
+    if (lvl.empty()) lvl = "RBX";
+    if (!msg.empty()) g_broker->log(std::move(lvl), std::move(msg));
+    return 0;
+}
+
+int unc_newcclosure_trampoline(void* L) {
+    const int argc = g_lua.lua_gettop(L);
+    g_lua.lua_pushvalue(L, kLuaUpvalue1);
+    if (g_lua.lua_type(L, -1) != kLuaTFunction) {
+        g_lua.lua_settop(L, -2);
+        return 0;
+    }
+    if (argc > 0) g_lua.lua_insert(L, 1);
+    if (safe_lua_pcall(L, argc, -1) != 0) {
+        std::string err = read_lua_str(L, -1);
+        if (g_broker) g_broker->log("ERR", "newcclosure: " + err);
+        g_lua.lua_settop(L, 0);
+        return 0;
+    }
+    return g_lua.lua_gettop(L);
+}
+
+int unc_newcclosure(void* L) {
+    if (g_lua.lua_gettop(L) < 1 || g_lua.lua_type(L, 1) != kLuaTFunction) {
+        g_lua.lua_pushnil(L);
+        return 1;
+    }
+    g_lua.lua_pushvalue(L, 1);
+    g_lua.lua_pushcclosurek(L, &unc_newcclosure_trampoline, "ephs.cclosure", 1, nullptr);
+    return 1;
+}
+
+int unc_dofile(void* L) {
+    if (!g_broker) return 0;
+    std::string path = read_lua_str(L, 1);
+    std::string content, err;
+    if (!g_broker->fs().read_file(path, content, &err)) {
+        g_lua.lua_pushnil(L);
+        g_lua.lua_pushlstring(L, err.data(), err.size());
+        return 2;
+    }
+    std::string bc = compile_luau_bytecode(content);
+    if (!unc::is_plausible_luau_bytecode(bc)) {
+        g_lua.lua_pushnil(L);
+        return 1;
+    }
+    const int base_top = g_lua.lua_gettop(L);
+    std::string chunk = "@" + path;
+    if (load_bytecode_into_genv(L, chunk.c_str(), bc) != 0) {
+        g_lua.lua_pushnil(L);
+        return 1;
+    }
+    if (safe_lua_pcall(L, 0, -1) != 0) {
+        g_lua.lua_settop(L, base_top);
+        return 0;
+    }
+    return std::max(0, g_lua.lua_gettop(L) - base_top);
+}
+
 int unc_rconsoleprint(void* L) {
     if (g_broker) g_broker->log("INFO", read_lua_str(L, 1));
     return 0;
@@ -948,6 +1068,16 @@ void register_unc_environment(void* L) {
     register_genv_fn(L, "setclipboard", &unc_setclipboard);
     register_genv_fn(L, "cleardrawcache", &unc_cleardrawcache);
     register_genv_fn(L, "isrenderobj", &unc_isrenderobj);
+    register_genv_fn(L, "lz4compress", &unc_lz4compress);
+    register_genv_fn(L, "lz4decompress", &unc_lz4decompress);
+    register_genv_fn(L, "setfpscap", &unc_setfpscap);
+    register_genv_fn(L, "getfpscap", &unc_getfpscap);
+    register_genv_fn(L, "newcclosure", &unc_newcclosure);
+    register_genv_fn(L, "dofile", &unc_dofile);
+    register_genv_fn(L, "toclipboard", &unc_setclipboard);
+    register_genv_fn(L, "rconsolename", &unc_rconsoleclear);
+    register_genv_fn(L, "rconsolecreate", &unc_rconsoleclear);
+    register_genv_fn(L, "__ephs_console_push", &unc_console_push);
 
     // crypt table (isolated in _EPHS_GENV)
     g_lua.lua_createtable(L, 0, 6);
@@ -961,6 +1091,16 @@ void register_unc_environment(void* L) {
     g_lua.lua_setfield(L, -2, "encrypt");
     g_lua.lua_pushcclosurek(L, &unc_xor_cipher, "crypt.decrypt", 0, nullptr);
     g_lua.lua_setfield(L, -2, "decrypt");
+    g_lua.lua_pushcclosurek(L, &unc_crypt_genbytes, "crypt.generatebytes", 0, nullptr);
+    g_lua.lua_setfield(L, -2, "generatebytes");
+    g_lua.lua_pushcclosurek(L, &unc_crypt_genkey, "crypt.generatekey", 0, nullptr);
+    g_lua.lua_setfield(L, -2, "generatekey");
+    g_lua.lua_createtable(L, 0, 2);
+    g_lua.lua_pushcclosurek(L, &unc_b64_encode, "crypt.base64.encode", 0, nullptr);
+    g_lua.lua_setfield(L, -2, "encode");
+    g_lua.lua_pushcclosurek(L, &unc_b64_decode, "crypt.base64.decode", 0, nullptr);
+    g_lua.lua_setfield(L, -2, "decode");
+    g_lua.lua_setfield(L, -2, "base64");
     set_genv_field(L, "crypt");
 
     // Drawing table (isolated in _EPHS_GENV)
@@ -999,6 +1139,192 @@ int unc_register_entry(void* L) {
     return 0;
 }
 
+static constexpr const char* kUncBootstrapLuau = R"EPHS_BOOT(
+local genv = getgenv()
+local renv = getrenv()
+local push_con = genv.__ephs_console_push
+genv.__ephs_console_push = nil
+
+local function fmt_args(...)
+    local n = select("#", ...)
+    local parts = {}
+    for i = 1, n do
+        parts[i] = tostring(select(i, ...))
+    end
+    return table.concat(parts, " ")
+end
+
+local ls_hooked = false
+local orig_print = renv.print
+local orig_warn = renv.warn
+genv.print = function(...)
+    if not ls_hooked and push_con then pcall(push_con, "RBX", fmt_args(...)) end
+    if orig_print then return orig_print(...) end
+end
+genv.warn = function(...)
+    if not ls_hooked and push_con then pcall(push_con, "RBX-W", fmt_args(...)) end
+    if orig_warn then return orig_warn(...) end
+end
+
+local exec_closures = setmetatable({}, { __mode = "k" })
+local function mark_exec(fn)
+    if type(fn) == "function" then exec_closures[fn] = true end
+    return fn
+end
+for _, v in pairs(genv) do
+    if type(v) == "function" then exec_closures[v] = true end
+end
+
+genv.iscclosure = function(fn)
+    if type(fn) ~= "function" then return false end
+    local ok, s = pcall(debug.info, fn, "s")
+    return ok and s == "[C]"
+end
+genv.islclosure = function(fn)
+    if type(fn) ~= "function" then return false end
+    local ok, s = pcall(debug.info, fn, "s")
+    return ok and s ~= "[C]"
+end
+genv.isexecutorclosure = function(fn)
+    if type(fn) ~= "function" then return false end
+    if exec_closures[fn] then return true end
+    local ok, s = pcall(debug.info, fn, "s")
+    return ok and type(s) == "string" and (s:sub(1, 1) == "@" or s == "[C]") and exec_closures[fn] == true
+end
+genv.checkclosure = genv.isexecutorclosure
+genv.isourclosure = genv.isexecutorclosure
+genv.clonefunction = function(fn)
+    local wrapped = function(...) return fn(...) end
+    return mark_exec(wrapped)
+end
+local orig_newc = genv.newcclosure
+genv.newcclosure = function(fn)
+    local c = orig_newc(fn)
+    return mark_exec(c)
+end
+local orig_ls = genv.loadstring
+genv.loadstring = function(src, ch)
+    local f, e = orig_ls(src, ch)
+    if f then mark_exec(f) end
+    return f, e
+end
+
+genv.make_writeable = function(t) genv.setreadonly(t, false) end
+genv.make_readonly = function(t) genv.setreadonly(t, true) end
+genv.hookmetamethod = function(obj, mm, hook)
+    local mt = genv.getrawmetatable(obj)
+    if type(mt) ~= "table" then return nil end
+    local was_ro = genv.isreadonly(mt)
+    genv.setreadonly(mt, false)
+    local old = mt[mm]
+    mt[mm] = genv.newcclosure(hook)
+    genv.setreadonly(mt, was_ro)
+    return old
+end
+
+genv.compareinstances = function(a, b) return a == b end
+genv.getrenderproperty = function(obj, prop) return obj[prop] end
+genv.setrenderproperty = function(obj, prop, val) obj[prop] = val end
+
+local invalidated = setmetatable({}, { __mode = "k" })
+genv.cache = {
+    invalidate = function(inst) invalidated[inst] = true end,
+    iscached = function(inst) return not invalidated[inst] end,
+    replace = function(a, b) invalidated[a] = b end,
+}
+
+genv.getinstances = function()
+    local ok, list = pcall(function() return game:GetDescendants() end)
+    return ok and list or {}
+end
+genv.getnilinstances = function() return {} end
+genv.getscripts = function()
+    local out = {}
+    for _, inst in ipairs(genv.getinstances()) do
+        if inst:IsA("BaseScript") or inst:IsA("ModuleScript") then
+            table.insert(out, inst)
+        end
+    end
+    return out
+end
+genv.getrunningscripts = function()
+    local out = {}
+    for _, inst in ipairs(genv.getinstances()) do
+        if inst:IsA("LocalScript") or inst:IsA("Script") then
+            if inst.Enabled then table.insert(out, inst) end
+        end
+    end
+    return out
+end
+genv.getloadedmodules = function()
+    local out = {}
+    for _, inst in ipairs(genv.getinstances()) do
+        if inst:IsA("ModuleScript") then table.insert(out, inst) end
+    end
+    return out
+end
+genv.getsenv = function(s) return renv end
+
+genv.fireclickdetector = function(cd, dist)
+    pcall(function()
+        if cd and cd.MouseClick then cd.MouseClick:Fire(game:GetService("Players").LocalPlayer, dist or 0) end
+    end)
+end
+genv.fireproximityprompt = function(pp)
+    pcall(function()
+        if pp then pp:InputHoldBegin(); task.wait(); pp:InputHoldEnd() end
+    end)
+end
+
+genv.request = function(opts)
+    local HttpService = game:GetService("HttpService")
+    local done, res = false, { Success = false, StatusCode = 0, Body = "", Headers = {} }
+    local ok, req = pcall(function() return HttpService:RequestInternal(opts) end)
+    if not ok or not req then return res end
+    req:Start(function(success, data)
+        if success and type(data) == "table" then
+            res = data
+        end
+        done = true
+    end)
+    local t0 = os.clock()
+    while not done and (os.clock() - t0) < 10 do task.wait(0.05) end
+    return res
+end
+genv.http_request = genv.request
+genv.http = { request = genv.request }
+
+local dbg = setmetatable({
+    getinfo = function(fn, what)
+        local n, s, l = debug.info(fn, "nsl")
+        return { name = n, source = s, currentline = l, what = (s == "[C]") and "C" or "Lua" }
+    end,
+    getmetatable = debug.getmetatable,
+    setmetatable = debug.setmetatable,
+}, { __index = renv.debug })
+genv.debug = dbg
+
+pcall(function()
+    local LogService = game:GetService("LogService")
+    if push_con and LogService then
+        local hist = LogService:GetLogHistory()
+        local start = math.max(1, #hist - 8)
+        for i = start, #hist do
+            local e = hist[i]
+            local lv = (e.messageType == Enum.MessageType.MessageError) and "RBX-E"
+                or ((e.messageType == Enum.MessageType.MessageWarning) and "RBX-W" or "RBX")
+            push_con(lv, tostring(e.message))
+        end
+        ls_hooked = true
+        LogService.MessageOut:Connect(function(msg, mtype)
+            local lv = (mtype == Enum.MessageType.MessageError) and "RBX-E"
+                or ((mtype == Enum.MessageType.MessageWarning) and "RBX-W" or "RBX")
+            push_con(lv, tostring(msg))
+        end)
+    end
+end)
+)EPHS_BOOT";
+
 bool register_unc_protected(void* L) {
     if (!L || !g_lua.valid) return false;
     const int top = g_lua.lua_gettop(L);
@@ -1010,6 +1336,7 @@ bool register_unc_protected(void* L) {
         return false;
     }
     g_lua.lua_settop(L, top);
+    execute_luau_source(L, "ephs.bootstrap", kUncBootstrapLuau);
     return true;
 }
 
@@ -1055,7 +1382,7 @@ void execute_luau_source(void* L, const std::string& name, const std::string& so
             std::string err = read_lua_str(L, -1);
             if (g_broker) g_broker->log("ERR", "[" + name + "] runtime: " + err);
         } else if (g_broker) {
-            g_broker->log("INFO", "Executed '" + name + "' cleanly.");
+            if (name != "ephs.bootstrap") g_broker->log("INFO", "Executed '" + name + "' cleanly.");
         }
     } else {
         g_lua.lua_settop(L, saved_top);
@@ -2518,6 +2845,13 @@ void ExecutorEngine::on_luau_thread_tick(void* lua_state) {
 #endif
 
     const bool run_autoexec = !autoexec_ran_.exchange(true, std::memory_order_acq_rel);
+#ifdef __ANDROID__
+    if (run_autoexec && g_ui && g_ui->tablet_optimizer_enabled()) {
+        execute_luau_source(lua_state, "ephs.bootstrap",
+            "if game.PlaceId ~= 0 then pcall(function() settings().Rendering.QualityLevel = Enum.QualityLevel.Level01 end) "
+            "pcall(function() local L=game:GetService('Lighting'); L.GlobalShadows=false; L.ShadowSoftness=0 end) end");
+    }
+#endif
     if (run_autoexec && (!g_ui_autoexec_disabled())) {
         for (const auto& path : broker_.fs().list_autoexec_scripts()) {
             std::ifstream ifs(path, std::ios::binary);

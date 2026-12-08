@@ -156,6 +156,148 @@ void append_bitmap_text_tris(std::vector<drawing::Vertex2D>& verts,
     }
 }
 
+namespace {
+
+constexpr const char* kPresetUncTest = R"EPHS(-- EPHS UNC Self-Test Suite
+local pass, total = 0, 0
+local function t(name, fn)
+    total += 1
+    local ok, err = pcall(fn)
+    if ok then
+        pass += 1
+        print("[PASS]", name)
+    else
+        warn("[FAIL]", name, tostring(err))
+    end
+end
+t("identifyexecutor", function() local n, v = identifyexecutor(); assert(n == "EPHS" and type(v) == "string") end)
+t("getexecutorname", function() assert(getexecutorname() == "EPHS") end)
+t("checkcaller", function() assert(checkcaller() == true) end)
+t("getgenv_isolation", function() getgenv().__ephs_probe = 42; assert(getgenv().__ephs_probe == 42 and _G.__ephs_probe == nil) end)
+t("getrenv", function() assert(type(getrenv()) == "table" and getrenv().identifyexecutor == nil) end)
+t("threadidentity", function() local id = getthreadidentity(); assert(type(id) == "number" and id >= 2) end)
+t("loadstring", function() local fn = assert(loadstring("return 2 + 3")); assert(fn() == 5) end)
+t("closures", function()
+    local lf = function() return 7 end
+    local cf = newcclosure(lf)
+    assert(islclosure(lf) and not iscclosure(lf))
+    assert(iscclosure(cf) and cf() == 7)
+    assert(isexecutorclosure(lf) and isexecutorclosure(cf))
+end)
+t("clonefunction", function() local f = function(x) return x * 2 end; assert(clonefunction(f)(9) == 18) end)
+t("readonly", function() local x = {a=1}; setreadonly(x, true); assert(isreadonly(x) == true); setreadonly(x, false); assert(isreadonly(x) == false) end)
+t("rawmetatable", function() local x = {}; local mt = {__index = {k=9}}; setrawmetatable(x, mt); assert(getrawmetatable(x) == mt and x.k == 9) end)
+t("cloneref", function() local p = cloneref(game:GetService("Players")); assert(compareinstances(p, game:GetService("Players"))) end)
+t("gethui", function() assert(gethui() ~= nil) end)
+t("filesystem", function()
+    makefolder("unc_chk")
+    writefile("unc_chk/a.txt", "abc")
+    appendfile("unc_chk/a.txt", "def")
+    assert(isfile("unc_chk/a.txt") and isfolder("unc_chk"))
+    assert(readfile("unc_chk/a.txt") == "abcdef")
+    assert(loadstring and loadfile("unc_chk/a.txt") == nil)
+    writefile("unc_chk/b.lua", "return 99")
+    assert(dofile("unc_chk/b.lua") == 99)
+    delfile("unc_chk/a.txt"); delfile("unc_chk/b.lua"); delfolder("unc_chk")
+end)
+t("crypt", function()
+    local b = crypt.base64encode("hello")
+    assert(b == "aGVsbG8=" and crypt.base64decode(b) == "hello")
+    assert(#crypt.hash("abc", "sha256") == 64)
+    local enc = crypt.encrypt("secret", "k1")
+    assert(crypt.decrypt(enc, "k1") == "secret")
+    assert(#crypt.generatebytes(16) == 16)
+    assert(type(crypt.generatekey()) == "string")
+end)
+t("lz4", function()
+    local src = string.rep("EPHS_LZ4_TEST_", 20)
+    local cmp = lz4compress(src)
+    assert(lz4decompress(cmp, #src) == src)
+end)
+t("drawing", function()
+    local sq = Drawing.new("Square")
+    sq.Size = Vector2.new(20, 20)
+    sq.Visible = false
+    assert(isrenderobj(sq) == true)
+    assert(getrenderproperty(sq, "Visible") == false)
+    setrenderproperty(sq, "Visible", false)
+    sq:Remove()
+    cleardrawcache()
+end)
+t("instances", function() assert(#getinstances() > 0 and type(getscripts()) == "table" and type(getrunningscripts()) == "table") end)
+t("cache", function() local f = Instance.new("Folder"); assert(cache.iscached(f) == true); cache.invalidate(f); assert(cache.iscached(f) == false) end)
+t("fpscap", function() setfpscap(60); assert(type(getfpscap()) == "number") end)
+print(string.format("UNC Summary: %d / %d passed", pass, total))
+)EPHS";
+
+constexpr const char* kPresetTabletBoost = R"EPHS(-- EPHS Tablet Optimizer (PowerVR Rogue GE8320)
+local changed = 0
+pcall(function()
+    settings().Rendering.QualityLevel = Enum.QualityLevel.Level01
+    changed += 1
+end)
+local Lighting = cloneref(game:GetService("Lighting"))
+pcall(function()
+    Lighting.GlobalShadows = false
+    Lighting.FogEnd = 9e9
+    Lighting.ShadowSoftness = 0
+    changed += 1
+end)
+for _, v in ipairs(Lighting:GetChildren()) do
+    if v:IsA("PostEffect") then
+        pcall(function() v.Enabled = false; changed += 1 end)
+    end
+end
+local Terrain = workspace:FindFirstChildOfClass("Terrain")
+if Terrain then
+    pcall(function()
+        Terrain.WaterWaveSize = 0
+        Terrain.WaterWaveSpeed = 0
+        Terrain.WaterReflectance = 0
+        Terrain.WaterTransparency = 0
+        changed += 1
+    end)
+end
+local scanned = 0
+for _, obj in ipairs(workspace:GetDescendants()) do
+    scanned += 1
+    if obj:IsA("BasePart") then
+        pcall(function()
+            if obj.CastShadow then obj.CastShadow = false; changed += 1 end
+        end)
+    elseif obj:IsA("ParticleEmitter") or obj:IsA("Trail") or obj:IsA("Smoke") or obj:IsA("Fire") or obj:IsA("Sparkles") then
+        pcall(function()
+            if obj.Enabled then obj.Enabled = false; changed += 1 end
+        end)
+    end
+    if scanned % 800 == 0 then task.wait() end
+end
+if setfpscap then pcall(setfpscap, 60) end
+print("[EPHS Optimizer] Applied PowerVR tablet boost, tuned objects:", changed)
+)EPHS";
+
+constexpr const char* kPresetEspDemo = R"EPHS(-- Clean UNC Drawing Test
+cleardrawcache()
+local box = Drawing.new("Square")
+box.Position = Vector2.new(80, 220)
+box.Size = Vector2.new(120, 80)
+box.Color = Color3.fromRGB(46, 200, 245)
+box.Thickness = 2
+box.Filled = false
+box.Visible = true
+print("Drawing square active, isrenderobj =", isrenderobj(box))
+)EPHS";
+
+constexpr const char* kPresetGameInfo = R"EPHS(-- Experience & Runtime Info
+local Players = cloneref(game:GetService("Players"))
+local lp = Players.LocalPlayer
+print("Executor:", identifyexecutor(), "Identity:", getthreadidentity())
+print("PlaceId:", game.PlaceId, "GameId:", game.GameId, "Players:", #Players:GetPlayers())
+if lp then print("LocalPlayer:", lp.Name, lp.UserId) end
+)EPHS";
+
+}  // namespace
+
 DeltaOverlayController::DeltaOverlayController(unc::RuntimeBroker& broker)
     : broker_(broker) {
     script_tabs_.push_back({
@@ -166,20 +308,27 @@ DeltaOverlayController::DeltaOverlayController(unc::RuntimeBroker& broker)
     });
     script_tabs_.push_back({
         "ESP.luau",
-        "-- Clean UNC Drawing ESP template\n"
-        "local Players = cloneref(game:GetService(\"Players\"))\n"
-        "local RunService = cloneref(game:GetService(\"RunService\"))\n"
-        "local Camera = workspace.CurrentCamera\n"
-        "-- Render loop uses Drawing.new(\"Square\") & WorldToViewportPoint\n"
+        kPresetEspDemo
     });
+}
+
+float DeltaOverlayController::ui_scale_locked() const noexcept {
+    const float m = std::min(vw_, vh_);
+    return std::clamp(m / 600.0f, 1.0f, 2.4f);
+}
+
+float DeltaOverlayController::ui_scale() const noexcept {
+    std::lock_guard<std::mutex> lk(mu_);
+    return ui_scale_locked();
 }
 
 void DeltaOverlayController::set_viewport(float width, float height) noexcept {
     std::lock_guard<std::mutex> lk(mu_);
     if (width > 100.0f) vw_ = width;
     if (height > 100.0f) vh_ = height;
-    pill_x_ = std::clamp(pill_x_, 8.0f, std::max(8.0f, vw_ - 64.0f));
-    pill_y_ = std::clamp(pill_y_, 8.0f, std::max(8.0f, vh_ - 64.0f));
+    const Rect p = floating_pill_rect_locked();
+    pill_x_ = std::clamp(pill_x_, 8.0f, std::max(8.0f, vw_ - p.w - 8.0f));
+    pill_y_ = std::clamp(pill_y_, 8.0f, std::max(8.0f, vh_ - p.h - 8.0f));
 }
 
 void DeltaOverlayController::set_editor_text(std::string text) {
@@ -213,41 +362,85 @@ void DeltaOverlayController::select_script_tab(int idx) noexcept {
     }
 }
 
-Rect DeltaOverlayController::floating_pill_rect() const noexcept {
-    return {pill_x_, pill_y_, 56.0f, 56.0f};
+Rect DeltaOverlayController::floating_pill_rect_locked() const noexcept {
+    const float s = ui_scale_locked();
+    return {pill_x_, pill_y_, 76.0f * s, 36.0f * s};
 }
 
-Rect DeltaOverlayController::window_rect() const noexcept {
-    const float w = std::min(vw_ - 32.0f, 760.0f);
-    const float h = std::min(vh_ - 32.0f, 440.0f);
+Rect DeltaOverlayController::floating_pill_rect() const noexcept {
+    std::lock_guard<std::mutex> lk(mu_);
+    return floating_pill_rect_locked();
+}
+
+Rect DeltaOverlayController::window_rect_locked() const noexcept {
+    const float s = ui_scale_locked();
+    const float w = std::min(vw_ - 24.0f, 740.0f * s);
+    const float h = std::min(vh_ - 24.0f, 440.0f * s);
     return {(vw_ - w) * 0.5f, (vh_ - h) * 0.5f, w, h};
 }
 
+Rect DeltaOverlayController::window_rect() const noexcept {
+    std::lock_guard<std::mutex> lk(mu_);
+    return window_rect_locked();
+}
+
+Rect DeltaOverlayController::tab_rect_locked(int idx) const noexcept {
+    const float s = ui_scale_locked();
+    const Rect win = window_rect_locked();
+    const float side_w = 138.0f * s;
+    return {win.x + 10.0f * s, win.y + (52.0f + static_cast<float>(idx) * 44.0f) * s, side_w - 20.0f * s, 36.0f * s};
+}
+
 Rect DeltaOverlayController::tab_rect(int idx) const noexcept {
-    Rect win = window_rect();
-    const float side_w = 136.0f;
-    return {win.x + 10.0f, win.y + 52.0f + static_cast<float>(idx) * 44.0f, side_w - 20.0f, 36.0f};
+    std::lock_guard<std::mutex> lk(mu_);
+    return tab_rect_locked(idx);
+}
+
+Rect DeltaOverlayController::script_tab_rect_locked(int idx) const noexcept {
+    const float s = ui_scale_locked();
+    const Rect win = window_rect_locked();
+    const float cx = win.x + 148.0f * s;
+    const float cy = win.y + 52.0f * s;
+    return {cx + static_cast<float>(idx) * 98.0f * s, cy, 92.0f * s, 26.0f * s};
 }
 
 Rect DeltaOverlayController::script_tab_rect(int idx) const noexcept {
-    Rect win = window_rect();
-    const float cx = win.x + 148.0f;
-    const float cy = win.y + 52.0f;
-    return {cx + static_cast<float>(idx) * 98.0f, cy, 94.0f, 26.0f};
+    std::lock_guard<std::mutex> lk(mu_);
+    return script_tab_rect_locked(idx);
+}
+
+Rect DeltaOverlayController::action_button_rect_locked(int idx) const noexcept {
+    const float s = ui_scale_locked();
+    const Rect win = window_rect_locked();
+    const float btn_w = 104.0f * s;
+    const float btn_h = 34.0f * s;
+    const float y = win.y + win.h - 46.0f * s;
+    if (idx == 3) {
+        return {win.x + win.w - 44.0f * s, win.y + 7.0f * s, 34.0f * s, 28.0f * s};
+    }
+    if (idx == 4) {
+        return {win.x + 148.0f * s + 3.0f * (btn_w + 10.0f * s), y, btn_w, btn_h};
+    }
+    return {win.x + 148.0f * s + static_cast<float>(idx) * (btn_w + 10.0f * s), y, btn_w, btn_h};
 }
 
 Rect DeltaOverlayController::action_button_rect(int idx) const noexcept {
-    Rect win = window_rect();
-    const float btn_w = 104.0f;
-    const float btn_h = 34.0f;
-    const float y = win.y + win.h - 46.0f;
-    if (idx == 3) {
-        return {win.x + win.w - 42.0f, win.y + 8.0f, 32.0f, 28.0f};
-    }
-    if (idx == 4) { // Paste button
-        return {win.x + 148.0f + 3.0f * (btn_w + 10.0f), y, btn_w, btn_h};
-    }
-    return {win.x + 148.0f + static_cast<float>(idx) * (btn_w + 10.0f), y, btn_w, btn_h};
+    std::lock_guard<std::mutex> lk(mu_);
+    return action_button_rect_locked(idx);
+}
+
+Rect DeltaOverlayController::hub_item_rect_locked(int idx) const noexcept {
+    const float s = ui_scale_locked();
+    const Rect win = window_rect_locked();
+    const float cx = win.x + 148.0f * s;
+    const float cy = win.y + 56.0f * s;
+    const float cw = win.w - 162.0f * s;
+    return {cx + 10.0f * s, cy + static_cast<float>(idx) * 52.0f * s, cw - 20.0f * s, 42.0f * s};
+}
+
+Rect DeltaOverlayController::hub_item_rect(int idx) const noexcept {
+    std::lock_guard<std::mutex> lk(mu_);
+    return hub_item_rect_locked(idx);
 }
 
 void DeltaOverlayController::trigger_execute() {
@@ -324,11 +517,24 @@ void DeltaOverlayController::trigger_request_storage_permission() {
     }
 }
 
+void DeltaOverlayController::trigger_hub_preset(int idx) {
+    const char* name = nullptr;
+    const char* src = nullptr;
+    if (idx == 0) { name = "UNC_SelfTest.luau"; src = kPresetUncTest; }
+    else if (idx == 1) { name = "Tablet_FPS_Boost.luau"; src = kPresetTabletBoost; }
+    else if (idx == 2) { name = "Drawing_Demo.luau"; src = kPresetEspDemo; }
+    else if (idx == 3) { name = "Game_Info.luau"; src = kPresetGameInfo; }
+    if (!name || !src) return;
+    broker_.enqueue_script(name, src, false);
+    broker_.log("EXEC", std::string("Running Hub preset: ") + name);
+}
+
 bool DeltaOverlayController::on_touch(int raw_action, float x, float y) {
     const int action = normalize_motion_action(raw_action);
     std::unique_lock<std::mutex> lk(mu_);
+    const float s = ui_scale_locked();
     if (!expanded_) {
-        Rect pill = floating_pill_rect();
+        Rect pill = floating_pill_rect_locked();
         if (action == kActionDown && pill.contains(x, y)) {
             dragging_pill_ = true;
             pill_drag_moved_ = false;
@@ -339,11 +545,11 @@ bool DeltaOverlayController::on_touch(int raw_action, float x, float y) {
             return true;
         }
         if (action == kActionMove && dragging_pill_) {
-            if (std::abs(x - drag_start_x_) >= 10.0f || std::abs(y - drag_start_y_) >= 10.0f) {
+            if (std::abs(x - drag_start_x_) >= 12.0f * s || std::abs(y - drag_start_y_) >= 12.0f * s) {
                 pill_drag_moved_ = true;
             }
-            pill_x_ = std::clamp(x - drag_dx_, 8.0f, std::max(8.0f, vw_ - 64.0f));
-            pill_y_ = std::clamp(y - drag_dy_, 8.0f, std::max(8.0f, vh_ - 64.0f));
+            pill_x_ = std::clamp(x - drag_dx_, 8.0f, std::max(8.0f, vw_ - pill.w - 8.0f));
+            pill_y_ = std::clamp(y - drag_dy_, 8.0f, std::max(8.0f, vh_ - pill.h - 8.0f));
             return true;
         }
         if (action == kActionCancel && dragging_pill_) {
@@ -353,8 +559,8 @@ bool DeltaOverlayController::on_touch(int raw_action, float x, float y) {
         }
         if (action == kActionUp && dragging_pill_) {
             const bool was_moved = pill_drag_moved_ ||
-                                   std::abs(x - drag_start_x_) >= 10.0f ||
-                                   std::abs(y - drag_start_y_) >= 10.0f;
+                                   std::abs(x - drag_start_x_) >= 12.0f * s ||
+                                   std::abs(y - drag_start_y_) >= 12.0f * s;
             dragging_pill_ = false;
             pill_drag_moved_ = false;
             if (!was_moved) {
@@ -365,71 +571,76 @@ bool DeltaOverlayController::on_touch(int raw_action, float x, float y) {
         return false;
     }
 
-    Rect win = window_rect();
+    Rect win = window_rect_locked();
     if (!win.contains(x, y)) {
         return false;
     }
 
     if (action == kActionUp) {
-        if (action_button_rect(3).contains(x, y)) {
+        if (action_button_rect_locked(3).contains(x, y)) {
             expanded_ = false;
             return true;
         }
-        for (int i = 0; i < 4; ++i) {
-            if (tab_rect(i).contains(x, y)) {
+        for (int i = 0; i < 5; ++i) {
+            if (tab_rect_locked(i).contains(x, y)) {
                 active_tab_ = static_cast<DeltaTab>(i);
                 return true;
             }
         }
         if (active_tab_ == DeltaTab::Editor) {
             for (int ti = 0; ti < static_cast<int>(script_tabs_.size()); ++ti) {
-                if (script_tab_rect(ti).contains(x, y)) {
+                if (script_tab_rect_locked(ti).contains(x, y)) {
                     active_script_idx_ = ti;
                     return true;
                 }
             }
-            if (script_tabs_.size() < 6 && script_tab_rect(static_cast<int>(script_tabs_.size())).contains(x, y)) {
+            if (script_tabs_.size() < 6 && script_tab_rect_locked(static_cast<int>(script_tabs_.size())).contains(x, y)) {
                 int n = static_cast<int>(script_tabs_.size()) + 1;
                 script_tabs_.push_back({"Tab" + std::to_string(n) + ".luau", ""});
                 active_script_idx_ = static_cast<int>(script_tabs_.size()) - 1;
                 return true;
             }
-            if (action_button_rect(0).contains(x, y)) {
+            if (action_button_rect_locked(0).contains(x, y)) {
                 lk.unlock();
                 trigger_execute();
                 return true;
             }
-            if (action_button_rect(1).contains(x, y)) {
+            if (action_button_rect_locked(1).contains(x, y)) {
                 lk.unlock();
                 trigger_clear();
                 return true;
             }
-            if (action_button_rect(2).contains(x, y)) {
+            if (action_button_rect_locked(2).contains(x, y)) {
                 lk.unlock();
                 trigger_save_active();
                 return true;
             }
-            if (action_button_rect(4).contains(x, y)) {
+            if (action_button_rect_locked(4).contains(x, y)) {
                 lk.unlock();
                 trigger_paste();
                 return true;
             }
         } else if (active_tab_ == DeltaTab::Console) {
-            if (action_button_rect(1).contains(x, y)) {
+            if (action_button_rect_locked(0).contains(x, y)) {
+                lk.unlock();
+                trigger_hub_preset(0);
+                return true;
+            }
+            if (action_button_rect_locked(1).contains(x, y)) {
                 lk.unlock();
                 broker_.clear_logs();
                 return true;
             }
         } else if (active_tab_ == DeltaTab::Scripts) {
             auto files = broker_.fs().list_files("");
-            const float cx = win.x + 148.0f;
-            const float cy = win.y + 52.0f;
-            const float cw = win.w - 160.0f;
-            const float ch = win.h - 108.0f;
-            float fy = cy + 30.0f;
+            const float cx = win.x + 148.0f * s;
+            const float cy = win.y + 52.0f * s;
+            const float cw = win.w - 160.0f * s;
+            const float ch = win.h - 108.0f * s;
+            float fy = cy + 32.0f * s;
             for (const auto& f : files) {
-                if (fy + 16.0f > cy + ch - 8.0f) break;
-                Rect row{cx + 10.0f, fy - 2.0f, cw - 20.0f, 18.0f};
+                if (fy + 22.0f * s > cy + ch - 8.0f * s) break;
+                Rect row{cx + 10.0f * s, fy - 3.0f * s, cw - 20.0f * s, 24.0f * s};
                 if (row.contains(x, y)) {
                     lk.unlock();
                     trigger_load_file(f);
@@ -437,20 +648,34 @@ bool DeltaOverlayController::on_touch(int raw_action, float x, float y) {
                     active_tab_ = DeltaTab::Editor;
                     return true;
                 }
-                fy += 20.0f;
+                fy += 26.0f * s;
+            }
+        } else if (active_tab_ == DeltaTab::Hub) {
+            for (int hi = 0; hi < 4; ++hi) {
+                if (hub_item_rect_locked(hi).contains(x, y)) {
+                    lk.unlock();
+                    trigger_hub_preset(hi);
+                    std::lock_guard<std::mutex> lk2(mu_);
+                    active_tab_ = DeltaTab::Console;
+                    return true;
+                }
             }
         } else {
-            if (action_button_rect(0).contains(x, y)) {
+            if (action_button_rect_locked(0).contains(x, y)) {
                 lk.unlock();
                 trigger_request_storage_permission();
                 return true;
             }
-            if (action_button_rect(1).contains(x, y)) {
+            if (action_button_rect_locked(1).contains(x, y)) {
                 auto_exec_enabled_ = !auto_exec_enabled_;
                 return true;
             }
-            if (action_button_rect(2).contains(x, y)) {
+            if (action_button_rect_locked(2).contains(x, y)) {
                 drawing_esp_enabled_ = !drawing_esp_enabled_;
+                return true;
+            }
+            if (action_button_rect_locked(4).contains(x, y)) {
+                tablet_optimizer_enabled_ = !tablet_optimizer_enabled_;
                 return true;
             }
         }
@@ -463,6 +688,7 @@ void DeltaOverlayController::build_draw_list(std::vector<drawing::Vertex2D>& out
                                              bool live_hooks_verified) const {
     std::lock_guard<std::mutex> lk(mu_);
     using namespace drawing;
+    const float s = ui_scale_locked();
 
     const Color4 bg_dark{0.06f, 0.08f, 0.12f, 0.94f};
     const Color4 bg_side{0.08f, 0.11f, 0.17f, 0.96f};
@@ -476,132 +702,163 @@ void DeltaOverlayController::build_draw_list(std::vector<drawing::Vertex2D>& out
     const Color4 text_muted{0.62f, 0.69f, 0.80f, 1.0f};
 
     if (!expanded_) {
-        Rect p = floating_pill_rect();
+        Rect p = floating_pill_rect_locked();
         append_filled_rect_tris(out_verts, p.x, p.y, p.w, p.h, bg_dark);
-        append_stroked_rect_tris(out_verts, p.x, p.y, p.w, p.h, 2.0f, accent_cyan);
-        append_bitmap_text_tris(out_verts, p.x + 12.0f, p.y + 21.0f, 2.0f, accent_cyan, "EPHS");
-        out_texts.push_back({p.x + 12.0f, p.y + 21.0f, 2.0f, accent_cyan, "EPHS"});
+        append_stroked_rect_tris(out_verts, p.x, p.y, p.w, p.h, 2.0f * s, accent_cyan);
+        append_bitmap_text_tris(out_verts, p.x + 14.0f * s, p.y + 11.0f * s, 2.1f * s, accent_cyan, "EPHS");
+        out_texts.push_back({p.x + 14.0f * s, p.y + 11.0f * s, 2.1f * s, accent_cyan, "EPHS"});
         return;
     }
 
-    Rect win = window_rect();
+    Rect win = window_rect_locked();
     append_filled_rect_tris(out_verts, win.x, win.y, win.w, win.h, bg_dark);
-    append_stroked_rect_tris(out_verts, win.x, win.y, win.w, win.h, 1.5f, border);
+    append_stroked_rect_tris(out_verts, win.x, win.y, win.w, win.h, 1.5f * s, border);
 
-    append_filled_rect_tris(out_verts, win.x, win.y, win.w, 42.0f, bg_side);
-    append_bitmap_text_tris(out_verts, win.x + 14.0f, win.y + 14.0f, 2.0f, accent_cyan, "EPHS DELTA-UI v1.0.0");
-    out_texts.push_back({win.x + 14.0f, win.y + 14.0f, 2.0f, accent_cyan, "EPHS DELTA-UI v1.0.0"});
+    append_filled_rect_tris(out_verts, win.x, win.y, win.w, 42.0f * s, bg_side);
+    append_bitmap_text_tris(out_verts, win.x + 14.0f * s, win.y + 14.0f * s, 2.0f * s, accent_cyan, "EPHS DELTA-UI v1.0.0");
+    out_texts.push_back({win.x + 14.0f * s, win.y + 14.0f * s, 2.0f * s, accent_cyan, "EPHS DELTA-UI v1.0.0"});
 
     const char* badge = live_hooks_verified ? "VM: READY" : "VM: GATED";
     Color4 badge_col = live_hooks_verified ? accent_green : accent_amber;
-    append_bitmap_text_tris(out_verts, win.x + win.w - 175.0f, win.y + 15.0f, 1.6f, badge_col, badge);
-    out_texts.push_back({win.x + win.w - 175.0f, win.y + 15.0f, 1.6f, badge_col, badge});
+    append_bitmap_text_tris(out_verts, win.x + win.w - 180.0f * s, win.y + 15.0f * s, 1.6f * s, badge_col, badge);
+    out_texts.push_back({win.x + win.w - 180.0f * s, win.y + 15.0f * s, 1.6f * s, badge_col, badge});
 
-    Rect cls = action_button_rect(3);
+    Rect cls = action_button_rect_locked(3);
     append_filled_rect_tris(out_verts, cls.x, cls.y, cls.w, cls.h, accent_red);
-    append_bitmap_text_tris(out_verts, cls.x + 11.0f, cls.y + 8.0f, 1.8f, text_white, "X");
+    append_bitmap_text_tris(out_verts, cls.x + 12.0f * s, cls.y + 8.0f * s, 1.8f * s, text_white, "X");
 
-    append_filled_rect_tris(out_verts, win.x, win.y + 42.0f, 136.0f, win.h - 42.0f, bg_side);
-    static constexpr const char* kTabNames[4] = {"Editor", "Console", "Scripts", "Settings"};
-    for (int i = 0; i < 4; ++i) {
-        Rect tr = tab_rect(i);
+    append_filled_rect_tris(out_verts, win.x, win.y + 42.0f * s, 138.0f * s, win.h - 42.0f * s, bg_side);
+    static constexpr const char* kTabNames[5] = {"Editor", "Console", "Scripts", "Hub", "Settings"};
+    for (int i = 0; i < 5; ++i) {
+        Rect tr = tab_rect_locked(i);
         bool sel = (static_cast<int>(active_tab_) == i);
         append_filled_rect_tris(out_verts, tr.x, tr.y, tr.w, tr.h, sel ? bg_card : bg_side);
-        if (sel) append_stroked_rect_tris(out_verts, tr.x, tr.y, tr.w, tr.h, 1.5f, accent_cyan);
-        append_bitmap_text_tris(out_verts, tr.x + 12.0f, tr.y + 12.0f, 1.7f, sel ? text_white : text_muted, kTabNames[i]);
-        out_texts.push_back({tr.x + 12.0f, tr.y + 12.0f, 1.7f, sel ? text_white : text_muted, kTabNames[i]});
+        if (sel) append_stroked_rect_tris(out_verts, tr.x, tr.y, tr.w, tr.h, 1.5f * s, accent_cyan);
+        append_bitmap_text_tris(out_verts, tr.x + 12.0f * s, tr.y + 12.0f * s, 1.7f * s, sel ? text_white : text_muted, kTabNames[i]);
+        out_texts.push_back({tr.x + 12.0f * s, tr.y + 12.0f * s, 1.7f * s, sel ? text_white : text_muted, kTabNames[i]});
     }
 
-    const float cx = win.x + 148.0f;
-    const float cy = win.y + 52.0f;
-    const float cw = win.w - 160.0f;
-    const float ch = win.h - 108.0f;
+    const float cx = win.x + 148.0f * s;
+    const float cy = win.y + 52.0f * s;
+    const float cw = win.w - 160.0f * s;
+    const float ch = win.h - 108.0f * s;
 
     if (active_tab_ == DeltaTab::Editor) {
         for (int ti = 0; ti < static_cast<int>(script_tabs_.size()); ++ti) {
-            Rect sr = script_tab_rect(ti);
+            Rect sr = script_tab_rect_locked(ti);
             bool sel = (ti == active_script_idx_);
             append_filled_rect_tris(out_verts, sr.x, sr.y, sr.w, sr.h, sel ? bg_card : bg_side);
-            append_stroked_rect_tris(out_verts, sr.x, sr.y, sr.w, sr.h, 1.0f, sel ? accent_cyan : border);
+            append_stroked_rect_tris(out_verts, sr.x, sr.y, sr.w, sr.h, 1.0f * s, sel ? accent_cyan : border);
             std::string lbl = script_tabs_[static_cast<size_t>(ti)].title;
             if (lbl.size() > 10) lbl.resize(10);
-            append_bitmap_text_tris(out_verts, sr.x + 6.0f, sr.y + 8.0f, 1.25f, sel ? text_white : text_muted, lbl);
+            append_bitmap_text_tris(out_verts, sr.x + 6.0f * s, sr.y + 8.0f * s, 1.25f * s, sel ? text_white : text_muted, lbl);
         }
         if (script_tabs_.size() < 6) {
-            Rect pr = script_tab_rect(static_cast<int>(script_tabs_.size()));
-            append_filled_rect_tris(out_verts, pr.x, pr.y, 28.0f, pr.h, bg_side);
-            append_stroked_rect_tris(out_verts, pr.x, pr.y, 28.0f, pr.h, 1.0f, border);
-            append_bitmap_text_tris(out_verts, pr.x + 9.0f, pr.y + 8.0f, 1.5f, accent_cyan, "+");
+            Rect pr = script_tab_rect_locked(static_cast<int>(script_tabs_.size()));
+            append_filled_rect_tris(out_verts, pr.x, pr.y, 28.0f * s, pr.h, bg_side);
+            append_stroked_rect_tris(out_verts, pr.x, pr.y, 28.0f * s, pr.h, 1.0f * s, border);
+            append_bitmap_text_tris(out_verts, pr.x + 9.0f * s, pr.y + 8.0f * s, 1.5f * s, accent_cyan, "+");
         }
 
-        const float ed_y = cy + 30.0f;
-        const float ed_h = ch - 30.0f;
+        const float ed_y = cy + 30.0f * s;
+        const float ed_h = ch - 30.0f * s;
         append_filled_rect_tris(out_verts, cx, ed_y, cw, ed_h, bg_card);
-        append_stroked_rect_tris(out_verts, cx, ed_y, cw, ed_h, 1.0f, border);
+        append_stroked_rect_tris(out_verts, cx, ed_y, cw, ed_h, 1.0f * s, border);
 
         const std::string buf = script_tabs_.empty() ? "" : script_tabs_[static_cast<size_t>(active_script_idx_)].text;
-        append_bitmap_text_tris(out_verts, cx + 10.0f, ed_y + 10.0f, 1.5f, text_white,
-                                buf.size() > 512 ? buf.substr(0, 512) : buf);
+        append_bitmap_text_tris(out_verts, cx + 10.0f * s, ed_y + 10.0f * s, 1.5f * s, text_white,
+                                buf.size() > 640 ? buf.substr(0, 640) : buf);
         static constexpr const char* kBtns[4] = {"Execute", "Clear", "Save", "Paste"};
         const Color4 bcols[4] = {accent_green, accent_amber, accent_cyan, border};
         const int bidxs[4] = {0, 1, 2, 4};
         for (int b = 0; b < 4; ++b) {
-            Rect br = action_button_rect(bidxs[b]);
+            Rect br = action_button_rect_locked(bidxs[b]);
             append_filled_rect_tris(out_verts, br.x, br.y, br.w, br.h, bcols[b]);
-            append_bitmap_text_tris(out_verts, br.x + 12.0f, br.y + 11.0f, 1.55f,
+            append_bitmap_text_tris(out_verts, br.x + 12.0f * s, br.y + 11.0f * s, 1.55f * s,
                                     (b == 3) ? text_white : bg_dark, kBtns[b]);
         }
     } else if (active_tab_ == DeltaTab::Console) {
         append_filled_rect_tris(out_verts, cx, cy, cw, ch, bg_card);
-        append_stroked_rect_tris(out_verts, cx, cy, cw, ch, 1.0f, border);
-        auto logs = broker_.snapshot_logs(16);
-        float ly = cy + 10.0f;
-        for (const auto& ln : logs) {
+        append_stroked_rect_tris(out_verts, cx, cy, cw, ch, 1.0f * s, border);
+        append_bitmap_text_tris(out_verts, cx + 10.0f * s, cy + 8.0f * s, 1.45f * s, accent_cyan,
+                                "Delta + Live Roblox Console (newest at bottom):");
+        auto logs = broker_.snapshot_logs(24);
+        const float row_h = 16.0f * s;
+        const size_t max_rows = static_cast<size_t>(std::max(1.0f, (ch - 34.0f * s) / row_h));
+        const size_t start_idx = logs.size() > max_rows ? (logs.size() - max_rows) : 0;
+        float ly = cy + 28.0f * s;
+        for (size_t i = start_idx; i < logs.size(); ++i) {
+            const auto& ln = logs[i];
             Color4 lc = text_white;
-            if (ln.level == "ERR") lc = accent_red;
-            else if (ln.level == "WARN") lc = accent_amber;
+            if (ln.level == "ERR" || ln.level == "RBX-E") lc = accent_red;
+            else if (ln.level == "WARN" || ln.level == "RBX-W") lc = accent_amber;
             else if (ln.level == "EXEC") lc = accent_green;
+            else if (ln.level == "RBX") lc = accent_cyan;
             std::string row = "[" + ln.level + "] " + ln.text;
             if (row.size() > 74) row.resize(74);
-            append_bitmap_text_tris(out_verts, cx + 10.0f, ly, 1.4f, lc, row);
-            ly += 16.0f;
-            if (ly > cy + ch - 18.0f) break;
+            append_bitmap_text_tris(out_verts, cx + 10.0f * s, ly, 1.35f * s, lc, row);
+            ly += row_h;
+            if (ly > cy + ch - 14.0f * s) break;
         }
-        Rect clr = action_button_rect(1);
+        Rect unc_btn = action_button_rect_locked(0);
+        append_filled_rect_tris(out_verts, unc_btn.x, unc_btn.y, unc_btn.w, unc_btn.h, accent_green);
+        append_bitmap_text_tris(out_verts, unc_btn.x + 10.0f * s, unc_btn.y + 11.0f * s, 1.45f * s, bg_dark, "UNC Test");
+
+        Rect clr = action_button_rect_locked(1);
         append_filled_rect_tris(out_verts, clr.x, clr.y, clr.w, clr.h, accent_amber);
-        append_bitmap_text_tris(out_verts, clr.x + 10.0f, clr.y + 11.0f, 1.5f, bg_dark, "Clear Log");
+        append_bitmap_text_tris(out_verts, clr.x + 10.0f * s, clr.y + 11.0f * s, 1.45f * s, bg_dark, "Clear Log");
     } else if (active_tab_ == DeltaTab::Scripts) {
         append_filled_rect_tris(out_verts, cx, cy, cw, ch, bg_card);
-        append_stroked_rect_tris(out_verts, cx, cy, cw, ch, 1.0f, border);
+        append_stroked_rect_tris(out_verts, cx, cy, cw, ch, 1.0f * s, border);
         auto files = broker_.fs().list_files("");
-        float fy = cy + 10.0f;
-        append_bitmap_text_tris(out_verts, cx + 10.0f, fy, 1.5f, accent_cyan, "Workspace Scripts (tap to load):");
-        fy += 20.0f;
+        float fy = cy + 10.0f * s;
+        append_bitmap_text_tris(out_verts, cx + 10.0f * s, fy, 1.5f * s, accent_cyan, "Workspace Scripts (tap to load):");
+        fy += 24.0f * s;
         for (const auto& f : files) {
-            if (fy + 16.0f > cy + ch - 8.0f) break;
-            append_bitmap_text_tris(out_verts, cx + 14.0f, fy, 1.4f, text_white, f);
-            fy += 20.0f;
+            if (fy + 18.0f * s > cy + ch - 8.0f * s) break;
+            append_bitmap_text_tris(out_verts, cx + 14.0f * s, fy, 1.4f * s, text_white, f);
+            fy += 26.0f * s;
+        }
+    } else if (active_tab_ == DeltaTab::Hub) {
+        append_filled_rect_tris(out_verts, cx, cy, cw, ch, bg_card);
+        append_stroked_rect_tris(out_verts, cx, cy, cw, ch, 1.0f * s, border);
+        static constexpr const char* kHubLabels[4] = {
+            "Run UNC Self-Test (45+ APIs -> Console)",
+            "Optimize Tablet FPS (PowerVR GE8320 Boost)",
+            "Test Drawing Overlay (Render Box Demo)",
+            "Print Experience & Runtime Info"
+        };
+        const Color4 hcols[4] = {accent_green, accent_cyan, accent_amber, border};
+        for (int hi = 0; hi < 4; ++hi) {
+            Rect hr = hub_item_rect_locked(hi);
+            append_filled_rect_tris(out_verts, hr.x, hr.y, hr.w, hr.h, bg_side);
+            append_stroked_rect_tris(out_verts, hr.x, hr.y, hr.w, hr.h, 1.5f * s, hcols[hi]);
+            append_bitmap_text_tris(out_verts, hr.x + 12.0f * s, hr.y + 14.0f * s, 1.5f * s, text_white, kHubLabels[hi]);
         }
     } else {
         append_filled_rect_tris(out_verts, cx, cy, cw, ch, bg_card);
-        append_stroked_rect_tris(out_verts, cx, cy, cw, ch, 1.0f, border);
-        float sy = cy + 12.0f;
-        append_bitmap_text_tris(out_verts, cx + 10.0f, sy, 1.5f, text_white,
+        append_stroked_rect_tris(out_verts, cx, cy, cw, ch, 1.0f * s, border);
+        float sy = cy + 14.0f * s;
+        append_bitmap_text_tris(out_verts, cx + 10.0f * s, sy, 1.5f * s, text_white,
                                 broker_.storage_permission_granted() ? "Storage Access: GRANTED" : "Storage Access: SCOPED FALLBACK");
-        sy += 22.0f;
-        append_bitmap_text_tris(out_verts, cx + 10.0f, sy, 1.5f, auto_exec_enabled_ ? accent_green : text_muted,
+        sy += 26.0f * s;
+        append_bitmap_text_tris(out_verts, cx + 10.0f * s, sy, 1.5f * s, auto_exec_enabled_ ? accent_green : text_muted,
                                 auto_exec_enabled_ ? "AutoExec: ON" : "AutoExec: OFF");
-        sy += 22.0f;
-        append_bitmap_text_tris(out_verts, cx + 10.0f, sy, 1.5f, drawing_esp_enabled_ ? accent_green : text_muted,
+        sy += 26.0f * s;
+        append_bitmap_text_tris(out_verts, cx + 10.0f * s, sy, 1.5f * s, drawing_esp_enabled_ ? accent_green : text_muted,
                                 drawing_esp_enabled_ ? "Drawing/ESP Pass: ON" : "Drawing/ESP Pass: OFF");
-        sy += 24.0f;
-        append_bitmap_text_tris(out_verts, cx + 10.0f, sy, 1.35f, live_hooks_verified ? accent_green : accent_amber,
-                                live_hooks_verified ? "Offsets 2.749.1427: VERIFIED" : "Offsets 2.749.1427: lua_pcall/ExtraSpace GATED");
-        static constexpr const char* kSBtns[3] = {"Allow Files", "Toggle Auto", "Toggle ESP"};
-        for (int b = 0; b < 3; ++b) {
-            Rect br = action_button_rect(b);
+        sy += 26.0f * s;
+        append_bitmap_text_tris(out_verts, cx + 10.0f * s, sy, 1.5f * s, tablet_optimizer_enabled_ ? accent_green : text_muted,
+                                tablet_optimizer_enabled_ ? "PowerVR Tablet Optimizer: ON" : "PowerVR Tablet Optimizer: OFF");
+        sy += 28.0f * s;
+        append_bitmap_text_tris(out_verts, cx + 10.0f * s, sy, 1.4f * s, live_hooks_verified ? accent_green : accent_amber,
+                                live_hooks_verified ? "Offsets 2.749.1427: VERIFIED" : "Offsets 2.749.1427: GATED");
+        static constexpr const char* kSBtns[4] = {"Allow Files", "Toggle Auto", "Toggle ESP", "Tablet Opt"};
+        const int sbidxs[4] = {0, 1, 2, 4};
+        for (int b = 0; b < 4; ++b) {
+            Rect br = action_button_rect_locked(sbidxs[b]);
             append_filled_rect_tris(out_verts, br.x, br.y, br.w, br.h, accent_cyan);
-            append_bitmap_text_tris(out_verts, br.x + 6.0f, br.y + 11.0f, 1.4f, bg_dark, kSBtns[b]);
+            append_bitmap_text_tris(out_verts, br.x + 8.0f * s, br.y + 11.0f * s, 1.35f * s, bg_dark, kSBtns[b]);
         }
     }
 }

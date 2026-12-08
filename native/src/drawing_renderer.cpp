@@ -195,14 +195,14 @@ void apply_vk_pretransform_pixels(std::vector<Vertex2D>& verts, float fb_w, floa
         const float x = v.x;
         const float y = v.y;
         if (pretransform_deg == 90) {
-            v.x = y;
-            v.y = fb_h - x;
+            v.x = fb_w - y;
+            v.y = x;
         } else if (pretransform_deg == 180) {
             v.x = fb_w - x;
             v.y = fb_h - y;
         } else if (pretransform_deg == 270) {
-            v.x = fb_w - y;
-            v.y = x;
+            v.x = y;
+            v.y = fb_h - x;
         }
     }
 }

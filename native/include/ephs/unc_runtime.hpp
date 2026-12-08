@@ -52,6 +52,9 @@ std::string base64_encode(std::string_view bytes);
 std::optional<std::string> base64_decode(std::string_view b64);
 std::string sha256_hex(std::string_view bytes);
 std::string xor_stream_cipher(std::string_view data, std::string_view key);
+std::string random_bytes(size_t count);
+std::string lz4_block_compress(std::string_view input);
+std::optional<std::string> lz4_block_decompress(std::string_view compressed, size_t expected_size);
 
 // Luau bytecode container / header check (validates Luau magic version byte 3..6 before loading).
 bool is_plausible_luau_bytecode(std::string_view bytes) noexcept;

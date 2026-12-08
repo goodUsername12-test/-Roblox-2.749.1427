@@ -288,13 +288,31 @@ int main() {
     {
         std::vector<drawing::Vertex2D> v90{{0.0f, 0.0f, 1, 1, 1, 1}, {1920.0f, 0.0f, 1, 1, 1, 1}};
         drawing::apply_vk_pretransform_pixels(v90, 1200.0f, 1920.0f, 90);
-        CHECK(v90[0].x == 0.0f && v90[0].y == 1920.0f);
-        CHECK(v90[1].x == 0.0f && v90[1].y == 0.0f);
+        CHECK(v90[0].x == 1200.0f && v90[0].y == 0.0f);
+        CHECK(v90[1].x == 1200.0f && v90[1].y == 1920.0f);
 
         std::vector<drawing::Vertex2D> v270{{0.0f, 0.0f, 1, 1, 1, 1}, {1920.0f, 1200.0f, 1, 1, 1, 1}};
         drawing::apply_vk_pretransform_pixels(v270, 1200.0f, 1920.0f, 270);
-        CHECK(v270[0].x == 1200.0f && v270[0].y == 0.0f);
-        CHECK(v270[1].x == 0.0f && v270[1].y == 1920.0f);
+        CHECK(v270[0].x == 0.0f && v270[0].y == 1920.0f);
+        CHECK(v270[1].x == 1200.0f && v270[1].y == 0.0f);
+
+        // Tablet DPI scaling, Hub preset, LZ4 codec & random_bytes checks
+        unc::RuntimeBroker b2(std::filesystem::temp_directory_path() / "ephs_v43_test");
+        ui::DeltaOverlayController u2(b2);
+        u2.set_viewport(1920.0f, 1200.0f);
+        CHECK(u2.ui_scale() >= 1.99f && u2.ui_scale() <= 2.01f);
+        auto pill2 = u2.floating_pill_rect();
+        CHECK(pill2.w >= 140.0f && pill2.h >= 64.0f);
+        CHECK(u2.tablet_optimizer_enabled());
+        u2.trigger_hub_preset(0);
+        CHECK(b2.pending_script_count() == 1);
+        std::filesystem::remove_all(std::filesystem::temp_directory_path() / "ephs_v43_test");
+
+        std::string raw_lz4 = "EPHS_LZ4_PAYLOAD_EPHS_LZ4_PAYLOAD_EPHS_LZ4_PAYLOAD_12345";
+        std::string comp_lz4 = unc::lz4_block_compress(raw_lz4);
+        auto dec_lz4 = unc::lz4_block_decompress(comp_lz4, raw_lz4.size());
+        CHECK(dec_lz4.has_value() && *dec_lz4 == raw_lz4);
+        CHECK(unc::random_bytes(16).size() == 16);
 
         CHECK(vk_shaders::kOverlayVertSpv.size() >= 32);
         CHECK(vk_shaders::kOverlayVertSpv[0] == 0x07230203u);

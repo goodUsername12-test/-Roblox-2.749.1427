@@ -4,7 +4,9 @@
 #include <array>
 #include <fstream>
 #include <iomanip>
+#include <cstring>
 #include <sstream>
+#include <random>
 
 namespace ephs::unc {
 
@@ -343,6 +345,124 @@ std::string xor_stream_cipher(std::string_view data, std::string_view key) {
     for (size_t i = 0; i < out.size(); ++i) {
         out[i] = static_cast<char>(static_cast<std::uint8_t>(out[i]) ^
                                    static_cast<std::uint8_t>(key[i % key.size()]));
+    }
+    return out;
+}
+
+
+std::string random_bytes(size_t count) {
+    const size_t n = std::min<size_t>(count, 4096u);
+    std::string out(n, '\0');
+    std::random_device rd;
+    for (size_t i = 0; i < n; ++i) {
+        out[i] = static_cast<char>(rd() & 0xFFu);
+    }
+    return out;
+}
+
+std::string lz4_block_compress(std::string_view input) {
+    // Valid standard LZ4 raw block format (literals + match offsets)
+    std::string out;
+    if (input.empty()) return out;
+    const size_t n = input.size();
+    std::array<int, 4096> hash_tab{};
+    hash_tab.fill(-1);
+
+    size_t anchor = 0;
+    size_t i = 0;
+    auto write_len = [&](size_t len) {
+        while (len >= 255) {
+            out.push_back(static_cast<char>(0xFF));
+            len -= 255;
+        }
+        out.push_back(static_cast<char>(len));
+    };
+
+    while (i + 12 < n) {
+        const std::uint32_t v =
+            static_cast<std::uint32_t>(static_cast<std::uint8_t>(input[i])) |
+            (static_cast<std::uint32_t>(static_cast<std::uint8_t>(input[i + 1])) << 8) |
+            (static_cast<std::uint32_t>(static_cast<std::uint8_t>(input[i + 2])) << 16) |
+            (static_cast<std::uint32_t>(static_cast<std::uint8_t>(input[i + 3])) << 24);
+        const std::uint32_t h = ((v * 2654435761u) >> 20) & 0xFFFu;
+        const int ref_idx = hash_tab[h];
+        hash_tab[h] = static_cast<int>(i);
+
+        if (ref_idx >= 0 && (i - static_cast<size_t>(ref_idx)) <= 65535u &&
+            (i - static_cast<size_t>(ref_idx)) >= 1u &&
+            std::memcmp(input.data() + ref_idx, input.data() + i, 4) == 0) {
+            size_t match_len = 4;
+            while (i + match_len + 5 < n && input[static_cast<size_t>(ref_idx) + match_len] == input[i + match_len]) {
+                ++match_len;
+            }
+            const size_t lit_len = i - anchor;
+            const size_t ml_code = match_len - 4;
+            const std::uint8_t tok = static_cast<std::uint8_t>(
+                (std::min<size_t>(lit_len, 15) << 4) | std::min<size_t>(ml_code, 15));
+            out.push_back(static_cast<char>(tok));
+            if (lit_len >= 15) write_len(lit_len - 15);
+            out.append(input.data() + anchor, lit_len);
+            const std::uint16_t off = static_cast<std::uint16_t>(i - static_cast<size_t>(ref_idx));
+            out.push_back(static_cast<char>(off & 0xFFu));
+            out.push_back(static_cast<char>((off >> 8) & 0xFFu));
+            if (ml_code >= 15) write_len(ml_code - 15);
+            i += match_len;
+            anchor = i;
+            continue;
+        }
+        ++i;
+    }
+
+    const size_t last_lit = n - anchor;
+    const std::uint8_t tok = static_cast<std::uint8_t>(std::min<size_t>(last_lit, 15) << 4);
+    out.push_back(static_cast<char>(tok));
+    if (last_lit >= 15) write_len(last_lit - 15);
+    out.append(input.data() + anchor, last_lit);
+    return out;
+}
+
+std::optional<std::string> lz4_block_decompress(std::string_view compressed, size_t expected_size) {
+    if (expected_size == 0) return std::string{};
+    if (expected_size > (32u * 1024u * 1024u) || compressed.empty()) return std::nullopt;
+    std::string out;
+    out.reserve(expected_size);
+    size_t pos = 0;
+    const size_t n = compressed.size();
+    while (pos < n) {
+        const std::uint8_t tok = static_cast<std::uint8_t>(compressed[pos++]);
+        size_t lit_len = tok >> 4;
+        if (lit_len == 15) {
+            while (pos < n) {
+                const std::uint8_t s = static_cast<std::uint8_t>(compressed[pos++]);
+                lit_len += s;
+                if (s != 255) break;
+                if (lit_len > expected_size) return std::nullopt;
+            }
+        }
+        if (pos + lit_len > n || out.size() + lit_len > expected_size) return std::nullopt;
+        out.append(compressed.data() + pos, lit_len);
+        pos += lit_len;
+        if (pos >= n) break;
+        if (pos + 2 > n) return std::nullopt;
+        const std::uint16_t off =
+            static_cast<std::uint16_t>(static_cast<std::uint8_t>(compressed[pos])) |
+            (static_cast<std::uint16_t>(static_cast<std::uint8_t>(compressed[pos + 1])) << 8);
+        pos += 2;
+        if (off == 0 || off > out.size()) return std::nullopt;
+        size_t match_len = (tok & 0x0Fu) + 4u;
+        if ((tok & 0x0Fu) == 15u) {
+            while (pos < n) {
+                const std::uint8_t s = static_cast<std::uint8_t>(compressed[pos++]);
+                match_len += s;
+                if (s != 255) break;
+                if (out.size() + match_len > expected_size) return std::nullopt;
+            }
+        }
+        if (out.size() + match_len > expected_size) return std::nullopt;
+        size_t ref = out.size() - off;
+        for (size_t k = 0; k < match_len; ++k) {
+            out.push_back(out[ref + k]);
+        }
     }
     return out;
 }
