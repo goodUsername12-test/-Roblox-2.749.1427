@@ -402,7 +402,7 @@ struct EphsLoadCtx {
             }
         }
         if (!envt) {
-            ctx->result = 1;
+            ctx->result = 2;
             return;
         }
 
@@ -414,7 +414,7 @@ struct EphsLoadCtx {
         for (std::uint32_t i = 0; i < ctx->string_count; ++i) {
             std::uint32_t slen = 0;
             if (!bc_read_varint(ctx->data, ctx->size, off, slen) || slen > (ctx->size - off)) {
-                ctx->result = 1;
+                ctx->result = 3;
                 return;
             }
             ctx->strings_arr[i] = g_lua.luaS_newlstr(L, ctx->data + off, slen);
@@ -427,7 +427,7 @@ struct EphsLoadCtx {
 
         std::uint32_t pcount = 0;
         if (!bc_read_varint(ctx->data, ctx->size, off, pcount) || pcount != ctx->proto_count) {
-            ctx->result = 1;
+            ctx->result = 4;
             return;
         }
 
@@ -442,7 +442,7 @@ struct EphsLoadCtx {
             std::uint32_t proto_sz = 0;
             if (ctx->version >= 12u) {
                 if (!bc_read_varint(ctx->data, ctx->size, off, proto_sz) || proto_sz > (ctx->size - off)) {
-                    ctx->result = 1;
+                    ctx->result = 5;
                     return;
                 }
             }
@@ -465,7 +465,7 @@ struct EphsLoadCtx {
 
         std::uint32_t main_id = 0;
         if (!bc_read_varint(ctx->data, ctx->size, off, main_id) || main_id >= ctx->proto_count) {
-            ctx->result = 1;
+            ctx->result = 6;
             return;
         }
         void* main_proto = ctx->protos_arr[main_id];
@@ -512,12 +512,12 @@ int ephs_luau_load(void* L, const char* chunkname, const char* data, std::size_t
         }
     }
 
-    const std::size_t str_table_off = off;
     std::uint32_t string_count = 0;
     if (!bc_read_varint(data, size, off, string_count) || string_count > 1000000u) {
         g_lua.lua_pushstring(L, "corrupt string table");
         return 1;
     }
+    const std::size_t str_table_off = off;
     for (std::uint32_t i = 0; i < string_count; ++i) {
         std::uint32_t slen = 0;
         if (!bc_read_varint(data, size, off, slen) || slen > (size - off)) {
@@ -591,7 +591,8 @@ int ephs_luau_load(void* L, const char* chunkname, const char* data, std::size_t
         return 1;
     }
     if (ctx.result != 0) {
-        g_lua.lua_pushstring(L, "failed to deserialize bytecode");
+        const std::string msg = "failed to deserialize bytecode (stage=" + std::to_string(ctx.result) + ")";
+        g_lua.lua_pushlstring(L, msg.data(), msg.size());
         return 1;
     }
     return 0;
