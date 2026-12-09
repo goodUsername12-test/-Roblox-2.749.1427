@@ -139,7 +139,7 @@ keytool -genkey -v -keystore apk_work/debug.keystore \
   "$LLVM_BIN/llvm-readelf" -d "$WORK_DIR/lib/arm64-v8a/libzstd_orig.so" | grep -E "NEEDED|SONAME"
   echo "=== libephs.so exported entry ==="
   "$LLVM_BIN/llvm-readelf" --dyn-syms build/libephs.so | grep -E "ephs_bootstrap_with_jvm|ephs_check_device_compat"
-  python3 scripts/analyze_libroblox.py "$LIBROBLOX_PATH" "$LLVM_BIN/llvm-objdump" --find-compiler | head -n 380
+  python3 scripts/analyze_libroblox.py "$LIBROBLOX_PATH" "$LLVM_BIN/llvm-objdump" --find-compiler | head -n 750
   echo "=== apksigner verify ===" 
   "$BUILD_TOOLS/apksigner" verify --verbose ephs-roblox-2.749.1427.apk | head -n 10
   echo '```'
