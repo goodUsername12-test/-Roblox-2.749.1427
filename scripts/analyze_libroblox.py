@@ -34,10 +34,8 @@ def main():
         sys.exit(1)
 
     if "--find-compiler" in sys.argv[3:]:
-        dump_range(objdump_bin, so_path, "worker_tail_0x030dc260", 0x030dc260, 0x030dc3dc, 120)
-        dump_range(objdump_bin, so_path, "proto_body_0x030dced0", 0x030dced0, 0x030dd360, 220)
-        dump_range(objdump_bin, so_path, "udata_0x030dcdc4", 0x030dcdc4, 0x030dced0, 70)
-        dump_range(objdump_bin, so_path, "lua_set_top_cl_0x02307a90", 0x02307a90, 0x02307b40, 45)
+        dump_range(objdump_bin, so_path, "proto_code_loop_0x030dd224", 0x030dd224, 0x030dd460, 140)
+        dump_range(objdump_bin, so_path, "luaV_execute_namecall_0x022288d0", 0x022288d0, 0x022289b0, 60)
 
 if __name__ == "__main__":
     main()
