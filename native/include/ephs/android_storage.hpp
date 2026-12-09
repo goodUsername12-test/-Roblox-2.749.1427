@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -25,6 +26,19 @@ struct HttpResponse {
     std::string body;
 };
 
+struct ParsedWsUrl {
+    bool valid = false;
+    bool tls = false;
+    std::string host;
+    int port = 0;
+    std::string path;
+};
+
+ParsedWsUrl parse_ws_url(std::string_view url);
+std::string compute_ws_accept_key(std::string_view sec_key_b64);
+std::string build_ws_client_frame(std::uint8_t opcode, std::string_view payload, std::uint32_t mask_key);
+bool try_parse_ws_frame(std::string& rx_buf, std::uint8_t& out_opcode, std::string& out_payload);
+
 #ifdef __ANDROID__
 void set_java_vm(JavaVM* vm) noexcept;
 JavaVM* get_java_vm() noexcept;
@@ -40,5 +54,10 @@ HttpResponse http_request_sync(
     std::string_view url,
     const std::vector<std::pair<std::string, std::string>>& headers,
     std::string_view body);
+
+std::uint64_t ws_connect(std::string_view url, std::string* err = nullptr);
+bool ws_send(std::uint64_t id, std::string_view message, bool binary = false);
+bool ws_poll(std::uint64_t id, std::vector<std::string>& out_messages, bool& out_closed);
+void ws_close(std::uint64_t id);
 
 }  // namespace ephs::android

@@ -2,9 +2,166 @@
 
 #include <atomic>
 #include <algorithm>
+#include <array>
 #include <cctype>
+#include <cstring>
+#include <memory>
+#include <mutex>
+#include <random>
+#include <sstream>
+#include <thread>
+#include "ephs/unc_runtime.hpp" 
 
 namespace ephs::android {
+
+ParsedWsUrl parse_ws_url(std::string_view url) {
+    ParsedWsUrl out{};
+    if (url.rfind("wss://", 0) == 0) {
+        out.tls = true;
+        url.remove_prefix(6);
+        out.port = 443;
+    } else if (url.rfind("ws://", 0) == 0) {
+        out.tls = false;
+        url.remove_prefix(5);
+        out.port = 80;
+    } else {
+        return out;
+    }
+    const size_t slash = url.find('/');
+    const std::string_view authority = (slash == std::string_view::npos) ? url : url.substr(0, slash);
+    out.path = (slash == std::string_view::npos) ? "/" : std::string(url.substr(slash));
+    if (authority.empty()) return out;
+    const size_t colon = authority.rfind(':');
+    if (colon != std::string_view::npos && authority.find(']') == std::string_view::npos) {
+        out.host = std::string(authority.substr(0, colon));
+        std::string_view port_sv = authority.substr(colon + 1);
+        if (port_sv.empty()) return out;
+        int port_val = 0;
+        for (char c : port_sv) {
+            if (c < '0' || c > '9') return ParsedWsUrl{};
+            port_val = port_val * 10 + (c - '0');
+            if (port_val > 65535) return ParsedWsUrl{};
+        }
+        if (port_val <= 0) return ParsedWsUrl{};
+        out.port = port_val;
+    } else {
+        out.host = std::string(authority);
+    }
+    out.valid = !out.host.empty();
+    return out;
+}
+
+std::string compute_ws_accept_key(std::string_view sec_key_b64) {
+    const std::string concat = std::string(sec_key_b64) + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
+    std::uint32_t h0 = 0x67452301u, h1 = 0xEFCDAB89u, h2 = 0x98BADCFEu, h3 = 0x10325476u, h4 = 0xC3D2E1F0u;
+    std::vector<std::uint8_t> msg(concat.begin(), concat.end());
+    const std::uint64_t bit_len = static_cast<std::uint64_t>(msg.size()) * 8ULL;
+    msg.push_back(0x80u);
+    while ((msg.size() % 64u) != 56u) msg.push_back(0u);
+    for (int i = 7; i >= 0; --i) msg.push_back(static_cast<std::uint8_t>((bit_len >> (i * 8)) & 0xFFu));
+    auto rotl = [](std::uint32_t x, std::uint32_t n) noexcept { return (x << n) | (x >> (32u - n)); };
+    for (size_t off = 0; off < msg.size(); off += 64u) {
+        std::uint32_t w[80]{};
+        for (int i = 0; i < 16; ++i) {
+            w[i] = (static_cast<std::uint32_t>(msg[off + i * 4]) << 24) |
+                   (static_cast<std::uint32_t>(msg[off + i * 4 + 1]) << 16) |
+                   (static_cast<std::uint32_t>(msg[off + i * 4 + 2]) << 8) |
+                   static_cast<std::uint32_t>(msg[off + i * 4 + 3]);
+        }
+        for (int i = 16; i < 80; ++i) w[i] = rotl(w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16], 1);
+        std::uint32_t a = h0, b = h1, c = h2, d = h3, e = h4;
+        for (int i = 0; i < 80; ++i) {
+            std::uint32_t f = 0, k = 0;
+            if (i < 20) { f = (b & c) | ((~b) & d); k = 0x5A827999u; }
+            else if (i < 40) { f = b ^ c ^ d; k = 0x6ED9EBA1u; }
+            else if (i < 60) { f = (b & c) | (b & d) | (c & d); k = 0x8F1BBCDCu; }
+            else { f = b ^ c ^ d; k = 0xCA62C1D6u; }
+            std::uint32_t temp = rotl(a, 5) + f + e + k + w[i];
+            e = d; d = c; c = rotl(b, 30); b = a; a = temp;
+        }
+        h0 += a; h1 += b; h2 += c; h3 += d; h4 += e;
+    }
+    std::uint8_t digest[20]{};
+    const std::uint32_t hs[5] = {h0, h1, h2, h3, h4};
+    for (int i = 0; i < 5; ++i) {
+        digest[i * 4 + 0] = static_cast<std::uint8_t>((hs[i] >> 24) & 0xFFu);
+        digest[i * 4 + 1] = static_cast<std::uint8_t>((hs[i] >> 16) & 0xFFu);
+        digest[i * 4 + 2] = static_cast<std::uint8_t>((hs[i] >> 8) & 0xFFu);
+        digest[i * 4 + 3] = static_cast<std::uint8_t>(hs[i] & 0xFFu);
+    }
+    return ephs::unc::base64_encode(std::string_view(reinterpret_cast<const char*>(digest), sizeof(digest)));
+}
+
+std::string build_ws_client_frame(std::uint8_t opcode, std::string_view payload, std::uint32_t mask_key) {
+    std::string out;
+    out.reserve(14 + payload.size());
+    out.push_back(static_cast<char>(0x80u | (opcode & 0x0Fu)));
+    const std::size_t len = payload.size();
+    if (len < 126u) {
+        out.push_back(static_cast<char>(0x80u | static_cast<std::uint8_t>(len)));
+    } else if (len <= 0xFFFFu) {
+        out.push_back(static_cast<char>(0x80u | 126u));
+        out.push_back(static_cast<char>((len >> 8) & 0xFFu));
+        out.push_back(static_cast<char>(len & 0xFFu));
+    } else {
+        out.push_back(static_cast<char>(0x80u | 127u));
+        const std::uint64_t len64 = static_cast<std::uint64_t>(len);
+        for (int i = 7; i >= 0; --i) {
+            out.push_back(static_cast<char>((len64 >> (i * 8)) & 0xFFu));
+        }
+    }
+    const std::uint8_t m[4] = {
+        static_cast<std::uint8_t>((mask_key >> 24) & 0xFFu),
+        static_cast<std::uint8_t>((mask_key >> 16) & 0xFFu),
+        static_cast<std::uint8_t>((mask_key >> 8) & 0xFFu),
+        static_cast<std::uint8_t>(mask_key & 0xFFu)
+    };
+    for (int i = 0; i < 4; ++i) out.push_back(static_cast<char>(m[i]));
+    for (std::size_t i = 0; i < len; ++i) {
+        out.push_back(static_cast<char>(static_cast<std::uint8_t>(payload[i]) ^ m[i & 3u]));
+    }
+    return out;
+}
+
+bool try_parse_ws_frame(std::string& rx_buf, std::uint8_t& out_opcode, std::string& out_payload) {
+    if (rx_buf.size() < 2u) return false;
+    const auto* b = reinterpret_cast<const std::uint8_t*>(rx_buf.data());
+    out_opcode = static_cast<std::uint8_t>(b[0] & 0x0Fu);
+    const bool masked = (b[1] & 0x80u) != 0u;
+    std::uint64_t plen = static_cast<std::uint64_t>(b[1] & 0x7Fu);
+    std::size_t hdr_len = 2u;
+    if (plen == 126u) {
+        if (rx_buf.size() < 4u) return false;
+        plen = (static_cast<std::uint64_t>(b[2]) << 8) | static_cast<std::uint64_t>(b[3]);
+        hdr_len = 4u;
+    } else if (plen == 127u) {
+        if (rx_buf.size() < 10u) return false;
+        plen = 0;
+        for (int i = 0; i < 8; ++i) plen = (plen << 8) | static_cast<std::uint64_t>(b[2 + i]);
+        hdr_len = 10u;
+    }
+    if (plen > (16ULL * 1024ULL * 1024ULL)) {
+        rx_buf.clear();
+        out_opcode = 0x8u;
+        out_payload.clear();
+        return true;
+    }
+    const std::size_t mask_bytes = masked ? 4u : 0u;
+    const std::size_t total = hdr_len + mask_bytes + static_cast<std::size_t>(plen);
+    if (rx_buf.size() < total) return false;
+    out_payload.resize(static_cast<std::size_t>(plen));
+    const std::size_t data_off = hdr_len + mask_bytes;
+    if (masked) {
+        const std::uint8_t* m = b + hdr_len;
+        for (std::size_t i = 0; i < static_cast<std::size_t>(plen); ++i) {
+            out_payload[i] = static_cast<char>(b[data_off + i] ^ m[i & 3u]);
+        }
+    } else if (plen > 0u) {
+        std::memcpy(out_payload.data(), b + data_off, static_cast<std::size_t>(plen));
+    }
+    rx_buf.erase(0, total);
+    return true;
+}
 
 #ifdef __ANDROID__
 namespace {
@@ -784,6 +941,392 @@ HttpResponse http_request_sync(
     if (attached) jvm->DetachCurrentThread();
     return res;
 }
+
+namespace {
+struct WsSession {
+    std::uint64_t id = 0;
+    std::mutex mu;
+    std::mutex tx_mu;
+    jobject socket_ref = nullptr;
+    jobject is_ref = nullptr;
+    jobject os_ref = nullptr;
+    std::vector<std::string> rx_messages;
+    bool closed = false;
+    bool stop_requested = false;
+    std::thread reader;
+};
+std::mutex g_ws_mu;
+std::vector<std::shared_ptr<WsSession>> g_ws_sessions;
+std::atomic<std::uint64_t> g_ws_next_id{1};
+
+bool write_socket_bytes(JNIEnv* env, jobject os_obj, jmethodID os_write, jmethodID os_flush, std::string_view data) {
+    if (!env || !os_obj || !os_write || data.empty()) return false;
+    jbyteArray arr = env->NewByteArray(static_cast<jsize>(data.size()));
+    if (!arr || clear_if_exception(env)) return false;
+    env->SetByteArrayRegion(arr, 0, static_cast<jsize>(data.size()), reinterpret_cast<const jbyte*>(data.data()));
+    bool ok = !clear_if_exception(env);
+    if (ok) {
+        env->CallVoidMethod(os_obj, os_write, arr);
+        if (clear_if_exception(env)) ok = false;
+        if (ok && os_flush) {
+            env->CallVoidMethod(os_obj, os_flush);
+            if (clear_if_exception(env)) ok = false;
+        }
+    }
+    env->DeleteLocalRef(arr);
+    return ok;
+}
+
+void ws_reader_loop(std::shared_ptr<WsSession> sess) {
+    JavaVM* jvm = g_jvm.load(std::memory_order_acquire);
+    if (!jvm) {
+        std::lock_guard<std::mutex> lk(sess->mu);
+        sess->closed = true;
+        return;
+    }
+    JNIEnv* env = nullptr;
+    bool attached = false;
+    if (jvm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6) != JNI_OK) {
+        if (jvm->AttachCurrentThread(&env, nullptr) != JNI_OK || !env) {
+            std::lock_guard<std::mutex> lk(sess->mu);
+            sess->closed = true;
+            return;
+        }
+        attached = true;
+    }
+
+    jclass is_cls = env->FindClass("java/io/InputStream");
+    jclass os_cls = env->FindClass("java/io/OutputStream");
+    jmethodID is_read = is_cls ? env->GetMethodID(is_cls, "read", "([B)I") : nullptr;
+    jmethodID os_write = os_cls ? env->GetMethodID(os_cls, "write", "([B)V") : nullptr;
+    jmethodID os_flush = os_cls ? env->GetMethodID(os_cls, "flush", "()V") : nullptr;
+    clear_if_exception(env);
+
+    jbyteArray buf = (env && is_read) ? env->NewByteArray(8192) : nullptr;
+    std::string rx_buf;
+    if (buf && !clear_if_exception(env)) {
+        for (;;) {
+            jobject is_obj = nullptr;
+            jobject os_obj = nullptr;
+            {
+                std::lock_guard<std::mutex> lk(sess->mu);
+                if (sess->stop_requested || sess->closed || !sess->is_ref) break;
+                is_obj = sess->is_ref;
+                os_obj = sess->os_ref;
+            }
+            jint n = env->CallIntMethod(is_obj, is_read, buf);
+            if (clear_if_exception(env) || n <= 0) break;
+            const std::size_t old_sz = rx_buf.size();
+            rx_buf.resize(old_sz + static_cast<std::size_t>(n));
+            env->GetByteArrayRegion(buf, 0, n, reinterpret_cast<jbyte*>(rx_buf.data() + old_sz));
+            if (clear_if_exception(env)) break;
+
+            std::uint8_t op = 0;
+            std::string payload;
+            while (try_parse_ws_frame(rx_buf, op, payload)) {
+                if (op == 0x8u) {
+                    std::lock_guard<std::mutex> lk(sess->mu);
+                    sess->closed = true;
+                    break;
+                } else if (op == 0x9u) {
+                    if (os_obj && os_write) {
+                        std::random_device rd;
+                        std::string pong = build_ws_client_frame(0xAu, payload, rd());
+                        std::lock_guard<std::mutex> tlk(sess->tx_mu);
+                        write_socket_bytes(env, os_obj, os_write, os_flush, pong);
+                    }
+                } else if (op == 0x1u || op == 0x2u || op == 0x0u) {
+                    std::lock_guard<std::mutex> lk(sess->mu);
+                    if (sess->rx_messages.size() < 256u) {
+                        sess->rx_messages.push_back(std::move(payload));
+                    }
+                }
+            }
+            {
+                std::lock_guard<std::mutex> lk(sess->mu);
+                if (sess->closed) break;
+            }
+        }
+        env->DeleteLocalRef(buf);
+    }
+
+    jobject g_sock = nullptr, g_is = nullptr, g_os = nullptr;
+    {
+        std::lock_guard<std::mutex> lk(sess->mu);
+        sess->closed = true;
+        g_sock = sess->socket_ref; sess->socket_ref = nullptr;
+        g_is = sess->is_ref; sess->is_ref = nullptr;
+        g_os = sess->os_ref; sess->os_ref = nullptr;
+    }
+    if (g_is) env->DeleteGlobalRef(g_is);
+    if (g_os) env->DeleteGlobalRef(g_os);
+    if (g_sock) env->DeleteGlobalRef(g_sock);
+    if (is_cls) env->DeleteLocalRef(is_cls);
+    if (os_cls) env->DeleteLocalRef(os_cls);
+    if (attached) jvm->DetachCurrentThread();
+}
+}  // namespace
+
+std::uint64_t ws_connect(std::string_view url, std::string* err) {
+    ParsedWsUrl parsed = parse_ws_url(url);
+    if (!parsed.valid) {
+        if (err) *err = "Invalid WebSocket URL";
+        return 0;
+    }
+    JavaVM* jvm = g_jvm.load(std::memory_order_acquire);
+    if (!jvm) {
+        if (err) *err = "JavaVM unavailable";
+        return 0;
+    }
+    JNIEnv* env = nullptr;
+    bool attached = false;
+    if (jvm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6) != JNI_OK) {
+        if (jvm->AttachCurrentThread(&env, nullptr) != JNI_OK || !env) {
+            if (err) *err = "JNI AttachCurrentThread failed";
+            return 0;
+        }
+        attached = true;
+    }
+
+    jobject sock_obj = nullptr;
+    if (parsed.tls) {
+        jclass sf_cls = env->FindClass("javax/net/ssl/SSLSocketFactory");
+        jmethodID get_def = (!clear_if_exception(env) && sf_cls)
+                                ? env->GetStaticMethodID(sf_cls, "getDefault", "()Ljavax/net/SocketFactory;")
+                                : nullptr;
+        jobject sf = (!clear_if_exception(env) && sf_cls && get_def)
+                         ? env->CallStaticObjectMethod(sf_cls, get_def)
+                         : nullptr;
+        if (!clear_if_exception(env) && sf) {
+            jclass f_cls = env->GetObjectClass(sf);
+            jmethodID create_s = f_cls ? env->GetMethodID(f_cls, "createSocket", "(Ljava/lang/String;I)Ljava/net/Socket;") : nullptr;
+            jstring h_j = env->NewStringUTF(parsed.host.c_str());
+            if (!clear_if_exception(env) && create_s && h_j) {
+                sock_obj = env->CallObjectMethod(sf, create_s, h_j, static_cast<jint>(parsed.port));
+                if (clear_if_exception(env)) {
+                    if (sock_obj) env->DeleteLocalRef(sock_obj);
+                    sock_obj = nullptr;
+                }
+            }
+            if (h_j) env->DeleteLocalRef(h_j);
+            if (f_cls) env->DeleteLocalRef(f_cls);
+            env->DeleteLocalRef(sf);
+        }
+        if (sf_cls) env->DeleteLocalRef(sf_cls);
+    } else {
+        jclass sock_cls = env->FindClass("java/net/Socket");
+        jmethodID sock_ctor = (!clear_if_exception(env) && sock_cls)
+                                  ? env->GetMethodID(sock_cls, "<init>", "(Ljava/lang/String;I)V")
+                                  : nullptr;
+        jstring h_j = env->NewStringUTF(parsed.host.c_str());
+        if (!clear_if_exception(env) && sock_cls && sock_ctor && h_j) {
+            sock_obj = env->NewObject(sock_cls, sock_ctor, h_j, static_cast<jint>(parsed.port));
+            if (clear_if_exception(env)) {
+                if (sock_obj) env->DeleteLocalRef(sock_obj);
+                sock_obj = nullptr;
+            }
+        }
+        if (h_j) env->DeleteLocalRef(h_j);
+        if (sock_cls) env->DeleteLocalRef(sock_cls);
+    }
+
+    if (!sock_obj) {
+        if (err) *err = "Socket connect failed";
+        if (attached) jvm->DetachCurrentThread();
+        return 0;
+    }
+
+    jclass s_cls = env->GetObjectClass(sock_obj);
+    jmethodID set_to = s_cls ? env->GetMethodID(s_cls, "setSoTimeout", "(I)V") : nullptr;
+    jmethodID get_is = s_cls ? env->GetMethodID(s_cls, "getInputStream", "()Ljava/io/InputStream;") : nullptr;
+    jmethodID get_os = s_cls ? env->GetMethodID(s_cls, "getOutputStream", "()Ljava/io/OutputStream;") : nullptr;
+    jmethodID s_close = s_cls ? env->GetMethodID(s_cls, "close", "()V") : nullptr;
+    if (set_to) env->CallVoidMethod(sock_obj, set_to, 15000);
+    clear_if_exception(env);
+
+    jobject is_obj = get_is ? env->CallObjectMethod(sock_obj, get_is) : nullptr;
+    if (clear_if_exception(env)) { if (is_obj) env->DeleteLocalRef(is_obj); is_obj = nullptr; }
+    jobject os_obj = get_os ? env->CallObjectMethod(sock_obj, get_os) : nullptr;
+    if (clear_if_exception(env)) { if (os_obj) env->DeleteLocalRef(os_obj); os_obj = nullptr; }
+
+    jclass is_cls = env->FindClass("java/io/InputStream");
+    jclass os_cls = env->FindClass("java/io/OutputStream");
+    jmethodID is_read_byte = is_cls ? env->GetMethodID(is_cls, "read", "()I") : nullptr;
+    jmethodID os_write = os_cls ? env->GetMethodID(os_cls, "write", "([B)V") : nullptr;
+    jmethodID os_flush = os_cls ? env->GetMethodID(os_cls, "flush", "()V") : nullptr;
+    clear_if_exception(env);
+
+    bool handshake_ok = false;
+    if (is_obj && os_obj && is_read_byte && os_write) {
+        std::string key_b64 = ephs::unc::base64_encode(ephs::unc::random_bytes(16u));
+        std::string req = "GET " + parsed.path + " HTTP/1.1\r\n"
+                          "Host: " + parsed.host + ":" + std::to_string(parsed.port) + "\r\n"
+                          "Upgrade: websocket\r\n"
+                          "Connection: Upgrade\r\n"
+                          "Sec-WebSocket-Key: " + key_b64 + "\r\n"
+                          "Sec-WebSocket-Version: 13\r\n\r\n";
+        if (write_socket_bytes(env, os_obj, os_write, os_flush, req)) {
+            std::string hdrs;
+            while (hdrs.size() < 16384u) {
+                jint ch = env->CallIntMethod(is_obj, is_read_byte);
+                if (clear_if_exception(env) || ch < 0) break;
+                hdrs.push_back(static_cast<char>(ch & 0xFF));
+                if (hdrs.size() >= 4u && hdrs.compare(hdrs.size() - 4u, 4u, "\r\n\r\n") == 0) {
+                    break;
+                }
+            }
+            if (hdrs.find(" 101 ") != std::string::npos) {
+                const std::string expected_accept = compute_ws_accept_key(key_b64);
+                if (hdrs.find(expected_accept) != std::string::npos) {
+                    handshake_ok = true;
+                }
+            }
+        }
+    }
+
+    if (is_cls) env->DeleteLocalRef(is_cls);
+    if (os_cls) env->DeleteLocalRef(os_cls);
+
+    if (!handshake_ok) {
+        if (s_close) env->CallVoidMethod(sock_obj, s_close);
+        clear_if_exception(env);
+        if (is_obj) env->DeleteLocalRef(is_obj);
+        if (os_obj) env->DeleteLocalRef(os_obj);
+        if (s_cls) env->DeleteLocalRef(s_cls);
+        env->DeleteLocalRef(sock_obj);
+        if (err) *err = "WebSocket handshake failed";
+        if (attached) jvm->DetachCurrentThread();
+        return 0;
+    }
+
+    if (set_to) env->CallVoidMethod(sock_obj, set_to, 0);
+    clear_if_exception(env);
+
+    auto sess = std::make_shared<WsSession>();
+    sess->id = g_ws_next_id.fetch_add(1, std::memory_order_relaxed);
+    sess->socket_ref = env->NewGlobalRef(sock_obj);
+    sess->is_ref = env->NewGlobalRef(is_obj);
+    sess->os_ref = env->NewGlobalRef(os_obj);
+    if (is_obj) env->DeleteLocalRef(is_obj);
+    if (os_obj) env->DeleteLocalRef(os_obj);
+    if (s_cls) env->DeleteLocalRef(s_cls);
+    env->DeleteLocalRef(sock_obj);
+
+    {
+        std::lock_guard<std::mutex> lk(g_ws_mu);
+        g_ws_sessions.push_back(sess);
+    }
+    sess->reader = std::thread(ws_reader_loop, sess);
+    sess->reader.detach();
+
+    if (attached) jvm->DetachCurrentThread();
+    return sess->id;
+}
+
+bool ws_send(std::uint64_t id, std::string_view message, bool binary) {
+    std::shared_ptr<WsSession> sess;
+    {
+        std::lock_guard<std::mutex> lk(g_ws_mu);
+        for (const auto& s : g_ws_sessions) {
+            if (s->id == id) { sess = s; break; }
+        }
+    }
+    if (!sess) return false;
+    {
+        std::lock_guard<std::mutex> lk(sess->mu);
+        if (sess->closed || !sess->os_ref) return false;
+    }
+    JavaVM* jvm = g_jvm.load(std::memory_order_acquire);
+    if (!jvm) return false;
+    JNIEnv* env = nullptr;
+    bool attached = false;
+    if (jvm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6) != JNI_OK) {
+        if (jvm->AttachCurrentThread(&env, nullptr) != JNI_OK || !env) return false;
+        attached = true;
+    }
+    jclass os_cls = env->FindClass("java/io/OutputStream");
+    jmethodID os_write = os_cls ? env->GetMethodID(os_cls, "write", "([B)V") : nullptr;
+    jmethodID os_flush = os_cls ? env->GetMethodID(os_cls, "flush", "()V") : nullptr;
+    clear_if_exception(env);
+
+    std::random_device rd;
+    std::string frame = build_ws_client_frame(binary ? 0x2u : 0x1u, message, rd());
+    bool ok = false;
+    {
+        std::lock_guard<std::mutex> tlk(sess->tx_mu);
+        if (sess->os_ref && os_write) {
+            ok = write_socket_bytes(env, sess->os_ref, os_write, os_flush, frame);
+        }
+    }
+    if (os_cls) env->DeleteLocalRef(os_cls);
+    if (attached) jvm->DetachCurrentThread();
+    return ok;
+}
+
+bool ws_poll(std::uint64_t id, std::vector<std::string>& out_messages, bool& out_closed) {
+    out_messages.clear();
+    out_closed = true;
+    std::shared_ptr<WsSession> sess;
+    {
+        std::lock_guard<std::mutex> lk(g_ws_mu);
+        for (const auto& s : g_ws_sessions) {
+            if (s->id == id) { sess = s; break; }
+        }
+    }
+    if (!sess) return false;
+    std::lock_guard<std::mutex> lk(sess->mu);
+    out_messages.swap(sess->rx_messages);
+    out_closed = sess->closed;
+    return true;
+}
+
+void ws_close(std::uint64_t id) {
+    std::shared_ptr<WsSession> sess;
+    {
+        std::lock_guard<std::mutex> lk(g_ws_mu);
+        for (auto it = g_ws_sessions.begin(); it != g_ws_sessions.end(); ++it) {
+            if ((*it)->id == id) {
+                sess = *it;
+                g_ws_sessions.erase(it);
+                break;
+            }
+        }
+    }
+    if (!sess) return;
+    {
+        std::lock_guard<std::mutex> lk(sess->mu);
+        sess->stop_requested = true;
+        sess->closed = true;
+    }
+    JavaVM* jvm = g_jvm.load(std::memory_order_acquire);
+    if (!jvm) return;
+    JNIEnv* env = nullptr;
+    bool attached = false;
+    if (jvm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6) != JNI_OK) {
+        if (jvm->AttachCurrentThread(&env, nullptr) != JNI_OK || !env) return;
+        attached = true;
+    }
+    if (sess->os_ref) {
+        jclass os_cls = env->FindClass("java/io/OutputStream");
+        jmethodID os_write = os_cls ? env->GetMethodID(os_cls, "write", "([B)V") : nullptr;
+        jmethodID os_flush = os_cls ? env->GetMethodID(os_cls, "flush", "()V") : nullptr;
+        if (os_write) {
+            std::random_device rd;
+            std::string cf = build_ws_client_frame(0x8u, "", rd());
+            std::lock_guard<std::mutex> tlk(sess->tx_mu);
+            write_socket_bytes(env, sess->os_ref, os_write, os_flush, cf);
+        }
+        if (os_cls) env->DeleteLocalRef(os_cls);
+    }
+    if (sess->socket_ref) {
+        jclass s_cls = env->GetObjectClass(sess->socket_ref);
+        jmethodID s_close = s_cls ? env->GetMethodID(s_cls, "close", "()V") : nullptr;
+        if (s_close) env->CallVoidMethod(sess->socket_ref, s_close);
+        clear_if_exception(env);
+        if (s_cls) env->DeleteLocalRef(s_cls);
+    }
+    if (attached) jvm->DetachCurrentThread();
+}
 #else
 StorageInitResult initialize_storage_paths(bool) {
     StorageInitResult res;
@@ -812,6 +1355,23 @@ HttpResponse http_request_sync(
     std::string_view) {
     return {};
 }
+
+std::uint64_t ws_connect(std::string_view, std::string* err) {
+    if (err) *err = "WebSocket requires Android runtime";
+    return 0;
+}
+
+bool ws_send(std::uint64_t, std::string_view, bool) {
+    return false;
+}
+
+bool ws_poll(std::uint64_t, std::vector<std::string>& out_messages, bool& out_closed) {
+    out_messages.clear();
+    out_closed = true;
+    return false;
+}
+
+void ws_close(std::uint64_t) {}
 #endif
 
 }  // namespace ephs::android

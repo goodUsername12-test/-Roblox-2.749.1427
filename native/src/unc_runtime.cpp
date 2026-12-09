@@ -470,7 +470,7 @@ bool is_plausible_luau_bytecode(std::string_view bytes) noexcept {
     if (bytes.size() < 4) return false;
     const std::uint8_t ver = static_cast<std::uint8_t>(bytes[0]);
     // Luau bytecode versions 3..6 are standard non-error payloads (0 = error string marker)
-    return ver >= 3 && ver <= 6;
+    return ver >= 3 && ver <= 14;
 }
 
 // ============================================================
@@ -500,11 +500,42 @@ size_t RuntimeBroker::pending_script_count() const {
     return script_queue_.size();
 }
 
+void RuntimeBroker::queue_on_teleport(std::string source) {
+    if (source.empty()) return;
+    std::lock_guard<std::mutex> lk(mu_);
+    if (teleport_queue_.size() >= 32) teleport_queue_.erase(teleport_queue_.begin());
+    teleport_queue_.push_back(std::move(source));
+}
+
+std::vector<std::string> RuntimeBroker::drain_teleport_scripts() {
+    std::lock_guard<std::mutex> lk(mu_);
+    std::vector<std::string> out;
+    out.swap(teleport_queue_);
+    return out;
+}
+
+size_t RuntimeBroker::teleport_queue_count() const {
+    std::lock_guard<std::mutex> lk(mu_);
+    return teleport_queue_.size();
+}
+
 void RuntimeBroker::log(std::string level, std::string text) {
     std::lock_guard<std::mutex> lk(mu_);
+    const std::string line = "[" + level + "] " + text + "\n";
     logs_.push_back({std::move(level), std::move(text)});
     if (logs_.size() > 500) {
         logs_.erase(logs_.begin(), logs_.begin() + static_cast<std::ptrdiff_t>(logs_.size() - 500));
+    }
+    const auto log_path = fs_.workspace_dir() / "ephs_console.log";
+    std::ios::openmode mode = std::ios::binary | std::ios::app;
+    if (log_file_bytes_ > 256u * 1024u) {
+        mode = std::ios::binary | std::ios::trunc;
+        log_file_bytes_ = 0;
+    }
+    std::ofstream ofs(log_path, mode);
+    if (ofs) {
+        ofs.write(line.data(), static_cast<std::streamsize>(line.size()));
+        log_file_bytes_ += line.size();
     }
 }
 
@@ -517,6 +548,8 @@ std::vector<ConsoleLogLine> RuntimeBroker::snapshot_logs(size_t max_lines) const
 void RuntimeBroker::clear_logs() {
     std::lock_guard<std::mutex> lk(mu_);
     logs_.clear();
+    log_file_bytes_ = 0;
+    std::ofstream ofs(fs_.workspace_dir() / "ephs_console.log", std::ios::binary | std::ios::trunc);
 }
 
 void RuntimeBroker::set_storage_permission_granted(bool granted) noexcept {
@@ -557,8 +590,10 @@ const std::vector<std::string_view>& RuntimeBroker::full_unc_manifest() {
         // Crypto, Compression, Network, Console
         "crypt.base64encode", "crypt.base64decode", "crypt.hash", "crypt.encrypt",
         "crypt.decrypt", "lz4compress", "lz4decompress", "request", "http_request",
-        "setclipboard", "rconsoleprint", "rconsoleclear", "rconsoleinfo",
-        "rconsolewarn", "rconsoleerr", "loadstring"
+        "setclipboard", "getclipboard", "rconsoleprint", "rconsoleclear", "rconsoleinfo",
+        "rconsolewarn", "rconsoleerr", "loadstring", "restorefunction", "isfunctionhooked",
+        "queue_on_teleport", "firesignal", "getscriptbytecode", "getscripthash",
+        "getscriptclosure", "getcallingscript", "WebSocket.connect"
     };
     return kManifest;
 }

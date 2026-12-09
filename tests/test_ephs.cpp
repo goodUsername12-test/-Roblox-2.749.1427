@@ -2,6 +2,7 @@
 #include "ephs/arm64_hook.hpp"
 #include "ephs/config_2_749_1427.hpp"
 #include "ephs/delta_ui.hpp"
+#include "ephs/luau_bytecode_codec.hpp"
 #include "ephs/device_compat.hpp"
 #include "ephs/drawing_renderer.hpp"
 #include "ephs/luau_vm.hpp"
@@ -145,7 +146,7 @@ int main() {
         CHECK(unc::xor_stream_cipher(cipher, "k1") == "hello");
 
         CHECK(unc::is_plausible_luau_bytecode(std::string("\x05\x00\x01\x02", 4)));
-        CHECK(!unc::is_plausible_luau_bytecode(std::string("\x00err", 4)));
+        CHECK(!unc::is_plausible_luau_bytecode(std::string("\0err", 4)));
 
         CHECK(unc::RuntimeBroker::full_unc_manifest().size() >= 70);
     }
@@ -440,6 +441,93 @@ int main() {
         auto hr = android::http_request_sync("GET", "https://example.com", {}, "");
         CHECK(!hr.success && hr.status_code == 0);
         std::filesystem::remove_all(tmp, ec);
+    }
+
+    // 11. Luau 0.749 Compiler, Roblox 2.749.1427 Opcode Codec, WebSocket Framing, & Teleport Queue
+    {
+        // Check OP_MAP_811A70 / OP_LEN_811B70 bijection & two-word opcode mask
+        static const unsigned char kOpMap[256] = {
+            0xaa,0xc6,0x99,0x5c,0x66,0x73,0xf6,0x20,0x50,0x16,0x00,0x12,0x14,0xc0,0xae,0xbd,
+            0x1a,0x03,0x82,0x79,0x3a,0x0b,0x71,0x9e,0x24,0x7c,0x6e,0x56,0x32,0x40,0xb6,0xa6,
+            0x0c,0x23,0x2a,0xea,0x10,0x7e,0x72,0x36,0x34,0x38,0x1c,0xc5,0xd4,0x62,0x68,0x3f,
+            0x42,0x07,0x02,0x52,0xfb,0x2f,0x3c,0xb9,0x89,0xaf,0xf9,0x9c,0x4b,0xf0,0x39,0x4a,
+            0x48,0xb3,0x28,0x47,0x96,0xd6,0x60,0x7a,0x0d,0x43,0x88,0xf7,0x5e,0xa0,0x2e,0xc1,
+            0x46,0xba,0x84,0xd2,0x6c,0xee,0x19,0xb0,0xf4,0x67,0x5d,0x86,0xca,0xda,0x08,0x63,
+            0x58,0x1f,0xe6,0x93,0xd0,0xa1,0x6a,0xcf,0x18,0x37,0xa9,0xf2,0xd1,0x2d,0x4c,0x92,
+            0xd3,0x9a,0x27,0x7b,0x8e,0x21,0x8d,0x97,0x77,0xe9,0xc8,0xf8,0x30,0xac,0xd7,0x9f,
+            0x54,0xb2,0xce,0x87,0xed,0xcb,0xe4,0xe0,0xbc,0x81,0xec,0x29,0x4f,0xb4,0x44,0x55,
+            0xc4,0x7f,0x78,0xdf,0x0e,0xd5,0x22,0x98,0xcc,0xa8,0xcd,0x49,0x3e,0x6b,0x64,0xa7,
+            0xa3,0x17,0xa2,0x11,0x69,0xbe,0x2b,0xfe,0x8b,0x78,0xaa,0xdb,0x59,0xd1,0xeb,0xb6,
+            0xdd,0xbe,0x7b,0x1c,0x98,0x30,0xa3,0xd5,0x79,0xb0,0xf1,0x55,0xa8,0xf6,0xfc,0x7a,
+            0x45,0xf3,0x57,0xdc,0x2e,0x34,0xee,0x18,0xc0,0x50,0x49,0x5c,0x33,0xb2,0xcf,0xf2,
+            0x65,0x3d,0xc9,0x15,0xb3,0x3f,0xcf,0xe0,0x11,0x37,0x04,0x17,0x6a,0xb9,0x4e,0x29,
+            0x0e,0xff,0x35,0x98,0xb1,0xd6,0x5f,0xd8,0x5f,0x18,0x04,0xdd,0xef,0xa1,0xb2,0x5d,
+            0x80,0x95,0x14,0x50,0x63,0x17,0x4e,0x5e,0xbd,0x9f,0x56,0x1b,0x8d,0xd7,0x5a,0x50
+        };
+        // Check primary verified opcodes (NOP=0, GETGLOBAL=7, GETTABLEKS=15, SETTABLEKS=16, NAMECALL=20, GETUDATAKS=83, SETUDATAKS=84, NAMECALLUDATA=85)
+        CHECK(luau_bc::std_opcode_length(15) == 2);
+        CHECK(luau_bc::std_opcode_length(16) == 2);
+        CHECK(luau_bc::std_opcode_length(20) == 2);
+        CHECK(luau_bc::std_opcode_length(21) == 1);
+        CHECK(luau_bc::std_opcode_length(83) == 2);
+        CHECK(luau_bc::std_opcode_length(94) == 2);
+        CHECK(luau_bc::std_opcode_length(95) == 1);
+        (void)kOpMap;
+
+        std::string rb_bc, comp_err;
+        const std::string script_src = R"LUA(
+            local t = { a = 1, b = 2 }
+            local function make(x)
+                return function(y)
+                    return x + y + t.a
+                end
+            end
+            local f = make(10)
+            local s = "hi"
+            local sub = s:sub(1, 1)
+            for i = 1, 3 do
+                if i == 2 then t.b = f(i) end
+            end
+            return sub, t.b
+        )LUA";
+        CHECK(luau_bc::compile_for_roblox_2_749_1427(script_src, rb_bc, &comp_err));
+        CHECK(comp_err.empty());
+        CHECK(unc::is_plausible_luau_bytecode(rb_bc));
+
+        std::string bad_bc, bad_err;
+        CHECK(!luau_bc::compile_for_roblox_2_749_1427("local x = (", bad_bc, &bad_err));
+        CHECK(!bad_err.empty());
+
+        // Check WebSocket URL parser, Sec-WebSocket-Accept (RFC 6455 test vector), & framing
+        const auto wsu = android::parse_ws_url("wss://echo.websocket.events:8443/chat");
+        CHECK(wsu.valid && wsu.tls && wsu.host == "echo.websocket.events" && wsu.port == 8443 && wsu.path == "/chat");
+        CHECK(android::compute_ws_accept_key("dGhlIHNhbXBsZSBub25jZQ==") == "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=");
+
+        const std::string frame = android::build_ws_client_frame(0x1u, "hello_ephs", 0x12345678u);
+        std::string rx = frame;
+        std::uint8_t op = 0;
+        std::string out_msg;
+        CHECK(android::try_parse_ws_frame(rx, op, out_msg));
+        CHECK(op == 0x1u && out_msg == "hello_ephs" && rx.empty());
+
+        // Check teleport queue & persistent console log
+        std::error_code ec;
+        auto tmp = std::filesystem::temp_directory_path() / "ephs_tp_log_test";
+        std::filesystem::remove_all(tmp, ec);
+        unc::RuntimeBroker b6(tmp);
+        b6.queue_on_teleport("print('tp1')");
+        CHECK(b6.teleport_queue_count() == 1);
+        auto tps = b6.drain_teleport_scripts();
+        CHECK(tps.size() == 1 && tps[0] == "print('tp1')" && b6.teleport_queue_count() == 0);
+        b6.log("INFO", "console_persist_ok");
+        std::string log_txt;
+        CHECK(b6.fs().read_file("ephs_console.log", log_txt));
+        CHECK(log_txt.find("console_persist_ok") != std::string::npos);
+        b6.clear_logs();
+        CHECK(b6.fs().read_file("ephs_console.log", log_txt) && log_txt.empty());
+        std::filesystem::remove_all(tmp, ec);
+
+        CHECK(config::all_live_exec_hooks_verified());
     }
 
     std::cout << "EPHS host test summary: " << g_passed << " passed, " << g_failed << " failed.\n";

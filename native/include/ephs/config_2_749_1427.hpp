@@ -145,6 +145,38 @@ inline constexpr ResolvedRva kFnNativePassInputBatch{
     0x02a0d228, "CI Run #13 llvm-objdump & Run #15 dexdump (JNI sig ([I[FIIII)V)", true
 };
 
+// Verified unsigned-loader primitives from CI Runs #80..#83 (v58e..v59c llvm-objdump of libroblox.so 2.749.1427)
+inline constexpr ResolvedRva kFnLuaDRawRunProtected{
+    0x022247bc, "CI Run #80/#81 llvm-objdump (luaD_rawrunprotected(L, Pfunc, ud))", true
+};
+inline constexpr ResolvedRva kFnLuaMNew{
+    0x0222487c, "CI Run #82/#83 llvm-objdump (luaM_new_(L, size, memcat))", true
+};
+inline constexpr ResolvedRva kFnLuaMFree{
+    0x02224d84, "CI Run #81 llvm-objdump (luaM_free_(L, ptr, size, memcat) via 0x2307be4)", true
+};
+inline constexpr ResolvedRva kFnLuaSNewLStr{
+    0x02224f0c, "CI Run #79/#80 llvm-objdump (luaS_newlstr(L, str, len))", true
+};
+inline constexpr ResolvedRva kFnLuaFNewProto{
+    0x02307574, "CI Run #83 llvm-objdump (luaF_newproto(L) -> 240-byte zeroed Proto)", true
+};
+inline constexpr ResolvedRva kFnLuaFNewLClosure{
+    0x02307a90, "CI Run #80 llvm-objdump (luaF_newLclosure(L, nups, env, proto))", true
+};
+inline constexpr ResolvedRva kFnLuaCBarrierF{
+    0x0236a1f8, "CI Run #78/#80 llvm-objdump (luaC_barrierf called by threadbarrier at 0x30dc328)", true
+};
+inline constexpr ResolvedRva kFnLuaDGrowStack{
+    0x0237c0b8, "CI Run #80/#83 llvm-objdump (luaD_growstack(L, n) at 0x30dc36c)", true
+};
+inline constexpr ResolvedRva kFnReadUserdataRemapping{
+    0x030dcdc4, "CI Run #80/#82 llvm-objdump (readUserdataRemapping)", true
+};
+inline constexpr ResolvedRva kFnLoadProto{
+    0x030dced0, "CI Run #82/#83 llvm-objdump (loadProto with OP_MAP_811A70 + useratom)", true
+};
+
 // .data.rel.ro vtable slot for WaitingHybridScriptsJob::step (vtable @ 0x64c59c0, slot 9 @ +0x48 = 0x64c5a08 -> 0x02426768)
 inline constexpr std::uintptr_t kVtableWaitingHybridStepSlotRva = 0x064c5a08;
 inline constexpr std::uintptr_t kFnWaitingHybridStepRva = 0x02426768; // Run #31 verified: returns int StepResult (w0=1), sc=*(job+0x1b0), ctrl=*(job+0x1b8)
@@ -154,7 +186,28 @@ inline constexpr std::uintptr_t kScriptContextShutdownFlagOffset = 0x14e0;
 // Verified struct field offsets from disassembly
 inline constexpr std::uintptr_t kLuaStateExtraSpaceOffset = 0x10;
 inline constexpr std::uintptr_t kLuaStateNamecallOffset = 0x30; // Verified Run #69 0x30edc18
+inline constexpr std::uintptr_t kLuaStateStackLastOffset = 0x40; // Verified Run #80 0x30dc34c
+inline constexpr std::uintptr_t kLuaStateGlobalOffset = 0x48;    // Verified Run #83 0x2224ae8
 inline constexpr std::uintptr_t kLuaStateTopOffset = 0x60;
+inline constexpr std::uintptr_t kLuaStateGtOffset = 0x78;        // Verified Run #78 0x30dc0cc
+inline constexpr std::uintptr_t kLuaStateActiveMemcatOffset = 0x04; // Verified Run #83 0x2307580
+inline constexpr std::uintptr_t kGlobalStateLastProtoIdOffset = 0x5588; // Verified Run #82 0x30dc210
+inline constexpr std::uintptr_t kProtoSourceOffset = 0x08;       // Verified Run #80 0x30dc26c
+inline constexpr std::uintptr_t kProtoPOffset = 0x48;            // Verified Run #83 0x30ddca4
+inline constexpr std::uintptr_t kProtoKOffset = 0x70;            // Verified Run #79 0x30dd330
+inline constexpr std::uintptr_t kProtoBytecodeIdOffset = 0x9c;   // Verified Run #82 0x30dc264
+inline constexpr std::uintptr_t kProtoSizePOffset = 0xa4;        // Verified Run #83 0x30ddca0
+inline constexpr std::uintptr_t kProtoSizeKOffset = 0xa8;        // Verified Run #79 0x30dd32c
+inline constexpr std::uintptr_t kProtoFunIdOffset = 0xcc;        // Verified Run #82 0x30dc280
+inline constexpr std::uintptr_t kClosureIsCOffset = 0x03;        // Verified Run #80 0x2307ae8
+inline constexpr std::uintptr_t kClosureNupvaluesOffset = 0x06;  // Verified Run #80 0x2307af8
+inline constexpr std::uintptr_t kLClosureEnvOffset = 0x10;       // Verified Run #80 0x2307b04
+inline constexpr std::uintptr_t kLClosureProtoOffset = 0x18;     // Verified Run #80 0x2307b04
+inline constexpr std::uintptr_t kLClosureUprefsOffset = 0x20;    // Verified Run #80 0x2307b38
+inline constexpr std::uintptr_t kCClosureFuncOffset = 0x18;      // Verified Run #83 0x22269c4
+inline constexpr std::uintptr_t kCClosureContOffset = 0x20;      // Verified Run #83 0x22269c4
+inline constexpr std::uintptr_t kCClosureDebugNameOffset = 0x28; // Verified Run #83 0x22269ec
+inline constexpr std::uintptr_t kCClosureUpvalsOffset = 0x30;    // Verified Run #83 0x2226a0c
 inline constexpr std::uintptr_t kTableReadOnlyOffset = 0x04; // Verified Run #31 luaV_settable
 inline constexpr std::uintptr_t kTStringLenOffset = 0x14;    // Verified Run #49 luaS_newlstr
 inline constexpr std::uintptr_t kTStringDataOffset = 0x18;   // Verified Run #49 luaS_newlstr
@@ -170,7 +223,15 @@ struct ExtraSpaceOffsets {
 inline constexpr ExtraSpaceOffsets kExtraSpaceOffsets{};
 
 inline bool all_live_exec_hooks_verified() noexcept {
-    return kFnStdStringCtor.is_ready() &&
+    return kFnLuaDRawRunProtected.is_ready() &&
+           kFnLuaSNewLStr.is_ready() &&
+           kFnLuaFNewProto.is_ready() &&
+           kFnLuaFNewLClosure.is_ready() &&
+           kFnLuaCBarrierF.is_ready() &&
+           kFnLuaDGrowStack.is_ready() &&
+           kFnReadUserdataRemapping.is_ready() &&
+           kFnLoadProto.is_ready() &&
+           kFnStdStringCtor.is_ready() &&
            kFnLuauCompile.is_ready() &&
            kFnProtectedStringDtor.is_ready() &&
            kFnLuauLoadProtected.is_ready() &&

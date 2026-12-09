@@ -83,6 +83,10 @@ public:
     std::vector<QueuedScript> drain_scripts();
     size_t pending_script_count() const;
 
+    void queue_on_teleport(std::string source);
+    std::vector<std::string> drain_teleport_scripts();
+    size_t teleport_queue_count() const;
+
     void log(std::string level, std::string text);
     std::vector<ConsoleLogLine> snapshot_logs(size_t max_lines = 200) const;
     void clear_logs();
@@ -98,8 +102,10 @@ private:
     drawing::DrawingRegistry drawings_;
     mutable std::mutex mu_;
     std::vector<QueuedScript> script_queue_;
+    std::vector<std::string> teleport_queue_;
     std::vector<ConsoleLogLine> logs_;
     bool storage_granted_ = false;
+    std::size_t log_file_bytes_ = 0;
 };
 
 }  // namespace ephs::unc

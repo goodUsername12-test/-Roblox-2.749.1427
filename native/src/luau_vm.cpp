@@ -4,6 +4,7 @@
 #include "ephs/arm64_hook.hpp"
 #include "ephs/delta_ui.hpp"
 #include "ephs/stealth_guard.hpp"
+#include "ephs/luau_bytecode_codec.hpp"
 #ifdef __ANDROID__
 #include "ephs/vk_overlay_shaders.hpp"
 #endif
@@ -121,6 +122,18 @@ struct LuauApi {
     void* (*get_extraspace)(void* L) = nullptr;
     void* (*get_sec_ctx)(void* L) = nullptr;
     void* (*script_ctx_open_state)(void* sc, const void* identity_arg, const void* script_sp) = nullptr;
+    int (*luaD_rawrunprotected)(void* L, FnLuaPFunc func, void* ud) = nullptr;
+    void* (*luaM_new_)(void* L, std::size_t nbytes, std::uint8_t memcat) = nullptr;
+    void (*luaM_free_)(void* L, void* ptr, std::size_t osize, std::uint8_t memcat) = nullptr;
+    void* (*luaS_newlstr)(void* L, const char* str, std::size_t len) = nullptr;
+    void* (*luaF_newproto)(void* L) = nullptr;
+    void* (*luaF_newLclosure)(void* L, int nelems, void* env, void* proto) = nullptr;
+    void (*luaC_barrierf)(void* L, void* o, void* v) = nullptr;
+    void (*luaD_growstack)(void* L, int n) = nullptr;
+    void (*read_userdata_remapping)(void* L, int typesver, void* load_strings, std::uint8_t* remap, const char* data, std::size_t* off) = nullptr;
+    void (*load_proto)(void* L, void* proto, std::uint8_t ver, std::uint8_t typesver, const std::uint8_t* remap,
+                       void* load_strings, void* load_protos, void* envt, void* importenv,
+                       const char* data, std::size_t* off) = nullptr;
 
     bool valid = false;
 
@@ -160,6 +173,16 @@ struct LuauApi {
         get_extraspace = reinterpret_cast<decltype(get_extraspace)>(at(config::kFnGetExtraSpace));
         get_sec_ctx = reinterpret_cast<decltype(get_sec_ctx)>(at(config::kFnGetSecCtx));
         script_ctx_open_state = reinterpret_cast<decltype(script_ctx_open_state)>(at(config::kFnScriptContextOpenState));
+        luaD_rawrunprotected = reinterpret_cast<decltype(luaD_rawrunprotected)>(at(config::kFnLuaDRawRunProtected));
+        luaM_new_ = reinterpret_cast<decltype(luaM_new_)>(at(config::kFnLuaMNew));
+        luaM_free_ = reinterpret_cast<decltype(luaM_free_)>(at(config::kFnLuaMFree));
+        luaS_newlstr = reinterpret_cast<decltype(luaS_newlstr)>(at(config::kFnLuaSNewLStr));
+        luaF_newproto = reinterpret_cast<decltype(luaF_newproto)>(at(config::kFnLuaFNewProto));
+        luaF_newLclosure = reinterpret_cast<decltype(luaF_newLclosure)>(at(config::kFnLuaFNewLClosure));
+        luaC_barrierf = reinterpret_cast<decltype(luaC_barrierf)>(at(config::kFnLuaCBarrierF));
+        luaD_growstack = reinterpret_cast<decltype(luaD_growstack)>(at(config::kFnLuaDGrowStack));
+        read_userdata_remapping = reinterpret_cast<decltype(read_userdata_remapping)>(at(config::kFnReadUserdataRemapping));
+        load_proto = reinterpret_cast<decltype(load_proto)>(at(config::kFnLoadProto));
 
         valid = cpp_free && std_string_ctor && luau_compile_addr && ps_dtor && luau_load_protected &&
                 luau_load_raw && luaD_pcall && f_call &&
@@ -168,7 +191,9 @@ struct LuauApi {
                 lua_pushnumber && lua_pushboolean && lua_pushnil &&
                 lua_pushvalue && lua_remove && lua_pushcclosurek &&
                 lua_createtable && lua_setfield && lua_getfield &&
-                lua_settable && lua_newthread && get_extraspace && get_sec_ctx && script_ctx_open_state;
+                lua_settable && lua_newthread && get_extraspace && get_sec_ctx && script_ctx_open_state &&
+                luaD_rawrunprotected && luaS_newlstr && luaF_newproto && luaF_newLclosure &&
+                luaC_barrierf && luaD_growstack && read_userdata_remapping && load_proto;
     }
 };
 
@@ -222,27 +247,7 @@ std::mutex g_vm_mu;
 std::vector<TrackedScState> g_tracked_scs;
 thread_local bool g_in_executor_call = false;
 
-void call_rbx_compile_sret(std::uintptr_t fn_addr, void* out_ps_16, const void* in_std_str_24) noexcept {
-#if defined(__ANDROID__) && defined(__aarch64__)
-    register void* x8_reg asm("x8") = out_ps_16;
-    register const void* x0_reg asm("x0") = in_std_str_24;
-    register std::uintptr_t fn_reg asm("x16") = fn_addr;
-    asm volatile(
-        "blr %2\n"
-        : "+r"(x0_reg), "+r"(x8_reg)
-        : "r"(fn_reg)
-        : "x1", "x2", "x3", "x4", "x5", "x6", "x7",
-          "x9", "x10", "x11", "x12", "x13", "x14", "x15", "x17", "x30",
-          "v0", "v1", "v2", "v3", "v4", "v5", "v6", "v7",
-          "v16", "v17", "v18", "v19", "v20", "v21", "v22", "v23",
-          "v24", "v25", "v26", "v27", "v28", "v29", "v30", "v31",
-          "memory", "cc");
-#else
-    (void)fn_addr;
-    (void)out_ps_16;
-    (void)in_std_str_24;
-#endif
-}
+// Replaced by Luau 0.749 compiler + unsigned ephs_luau_load
 
 void elevate_lua_state(void* L, std::uint32_t identity, std::uint64_t caps) noexcept {
     if (!L || !g_lua.valid || !stealth::is_readable_memory(L, 0x80)) return;
@@ -325,23 +330,263 @@ void push_or_create_ephs_genv(void* L) {
     g_lua.lua_setfield(L, kLuaRegistryIndex, "_EPHS_GENV");
 }
 
+struct EphsTempBuf {
+    void* L = nullptr;
+    void** data = nullptr;
+    std::size_t count = 0;
+};
+
+struct EphsLoadStrings {
+    void* L = nullptr;
+    EphsTempBuf* strings = nullptr;
+    void* chunk = nullptr;
+};
+
+struct EphsLoadProtos {
+    EphsTempBuf* protos = nullptr;
+    void* chunk = nullptr;
+    void* parent = nullptr;
+    void* hash_data = nullptr;
+    std::size_t hash_size = 0;
+    std::size_t reserved = 0;
+};
+
+bool bc_read_u8(const char* data, std::size_t size, std::size_t& off, std::uint8_t& out) noexcept {
+    if (off >= size) return false;
+    out = static_cast<std::uint8_t>(data[off++]);
+    return true;
+}
+
+bool bc_read_varint(const char* data, std::size_t size, std::size_t& off, std::uint32_t& out) noexcept {
+    std::uint32_t res = 0;
+    std::uint32_t shift = 0;
+    for (int i = 0; i < 5; ++i) {
+        std::uint8_t b = 0;
+        if (!bc_read_u8(data, size, off, b)) return false;
+        res |= static_cast<std::uint32_t>(b & 0x7Fu) << shift;
+        if ((b & 0x80u) == 0u) {
+            out = res;
+            return true;
+        }
+        shift += 7;
+    }
+    return false;
+}
+
+struct EphsLoadCtx {
+    const char* chunkname = nullptr;
+    const char* data = nullptr;
+    std::size_t size = 0;
+    int env = 0;
+    std::uint8_t version = 0;
+    std::uint8_t types_ver = 0;
+    std::size_t str_table_off = 0;
+    std::uint32_t string_count = 0;
+    std::uint32_t proto_count = 0;
+    void** strings_arr = nullptr;
+    void** protos_arr = nullptr;
+    int result = 1;
+
+    static void run(void* L, void* ud) {
+        auto* ctx = static_cast<EphsLoadCtx*>(ud);
+        const auto L_addr = reinterpret_cast<std::uintptr_t>(L);
+        void* L_gt = *reinterpret_cast<void**>(L_addr + config::kLuaStateGtOffset);
+        void* envt = L_gt;
+        if (ctx->env != 0) {
+            void* tv = g_lua.lua_index2addr(L, ctx->env);
+            if (stealth::is_readable_memory(tv, 16) &&
+                *reinterpret_cast<const int*>(reinterpret_cast<std::uintptr_t>(tv) + 0x0c) == kLuaTTable) {
+                envt = *reinterpret_cast<void**>(tv);
+            }
+        }
+        if (!envt) {
+            ctx->result = 1;
+            return;
+        }
+
+        const char* cname = ctx->chunkname ? ctx->chunkname : "@EPHS";
+        void* source = g_lua.luaS_newlstr(L, cname, std::strlen(cname));
+        std::size_t off = ctx->str_table_off;
+
+        EphsTempBuf str_buf{L, ctx->strings_arr, ctx->string_count};
+        for (std::uint32_t i = 0; i < ctx->string_count; ++i) {
+            std::uint32_t slen = 0;
+            if (!bc_read_varint(ctx->data, ctx->size, off, slen) || slen > (ctx->size - off)) {
+                ctx->result = 1;
+                return;
+            }
+            ctx->strings_arr[i] = g_lua.luaS_newlstr(L, ctx->data + off, slen);
+            off += slen;
+        }
+
+        EphsLoadStrings load_strings{L, &str_buf, nullptr};
+        std::uint8_t ud_remap[32]{};
+        g_lua.read_userdata_remapping(L, ctx->types_ver, &load_strings, ud_remap, ctx->data, &off);
+
+        std::uint32_t pcount = 0;
+        if (!bc_read_varint(ctx->data, ctx->size, off, pcount) || pcount != ctx->proto_count) {
+            ctx->result = 1;
+            return;
+        }
+
+        EphsTempBuf proto_buf{L, ctx->protos_arr, ctx->proto_count};
+        EphsLoadProtos load_protos{&proto_buf, nullptr, nullptr, nullptr, 0, 0};
+
+        void* global = *reinterpret_cast<void**>(L_addr + config::kLuaStateGlobalOffset);
+        auto* last_proto_id = reinterpret_cast<std::uint32_t*>(
+            reinterpret_cast<std::uintptr_t>(global) + config::kGlobalStateLastProtoIdOffset);
+
+        for (std::uint32_t i = 0; i < ctx->proto_count; ++i) {
+            std::uint32_t proto_sz = 0;
+            if (ctx->version >= 12u) {
+                if (!bc_read_varint(ctx->data, ctx->size, off, proto_sz) || proto_sz > (ctx->size - off)) {
+                    ctx->result = 1;
+                    return;
+                }
+            }
+            const std::size_t proto_start = off;
+            void* proto = g_lua.luaF_newproto(L);
+            const auto p_addr = reinterpret_cast<std::uintptr_t>(proto);
+            *reinterpret_cast<void**>(p_addr + config::kProtoSourceOffset) = source;
+            *reinterpret_cast<std::int32_t*>(p_addr + config::kProtoBytecodeIdOffset) = static_cast<std::int32_t>(i);
+            std::uint32_t fid = *last_proto_id;
+            if (fid != 0u) *last_proto_id = fid + 1u;
+            *reinterpret_cast<std::uint32_t*>(p_addr + config::kProtoFunIdOffset) = fid;
+
+            g_lua.load_proto(L, proto, ctx->version, ctx->types_ver, ud_remap,
+                             &load_strings, &load_protos, envt, L_gt, ctx->data, &off);
+            if (ctx->version >= 12u) {
+                off = proto_start + proto_sz;
+            }
+            ctx->protos_arr[i] = proto;
+        }
+
+        std::uint32_t main_id = 0;
+        if (!bc_read_varint(ctx->data, ctx->size, off, main_id) || main_id >= ctx->proto_count) {
+            ctx->result = 1;
+            return;
+        }
+        void* main_proto = ctx->protos_arr[main_id];
+
+        if ((*reinterpret_cast<const std::uint8_t*>(L) & 4u) != 0u) {
+            g_lua.luaC_barrierf(L, L, reinterpret_cast<void*>(L_addr + 8u));
+        }
+
+        void* cl = g_lua.luaF_newLclosure(L, 0, envt, main_proto);
+        const auto stack_last = *reinterpret_cast<std::uintptr_t*>(L_addr + config::kLuaStateStackLastOffset);
+        auto top_ptr = *reinterpret_cast<std::uintptr_t*>(L_addr + config::kLuaStateTopOffset);
+        if (stack_last - top_ptr <= 16u) {
+            g_lua.luaD_growstack(L, 1);
+            top_ptr = *reinterpret_cast<std::uintptr_t*>(L_addr + config::kLuaStateTopOffset);
+        }
+        *reinterpret_cast<void**>(top_ptr) = cl;
+        *reinterpret_cast<std::uint32_t*>(top_ptr + 8u) = 0u;
+        *reinterpret_cast<std::int32_t*>(top_ptr + 12u) = kLuaTFunction;
+        *reinterpret_cast<std::uintptr_t*>(L_addr + config::kLuaStateTopOffset) = top_ptr + 16u;
+        ctx->result = 0;
+    }
+};
+
+int ephs_luau_load(void* L, const char* chunkname, const char* data, std::size_t size, int env) {
+    if (!L || !g_lua.valid || !data || size < 4u) {
+        if (L && g_lua.lua_pushstring) g_lua.lua_pushstring(L, "invalid bytecode buffer");
+        return 1;
+    }
+    const std::uint8_t version = static_cast<std::uint8_t>(data[0]);
+    if (version == 0u) {
+        g_lua.lua_pushlstring(L, data + 1, size - 1u);
+        return 1;
+    }
+    if (version < 3u || version > 14u) {
+        g_lua.lua_pushstring(L, "unsupported bytecode version");
+        return 1;
+    }
+    std::size_t off = 1u;
+    std::uint8_t types_ver = 0u;
+    if (version >= 4u) {
+        if (!bc_read_u8(data, size, off, types_ver) || types_ver < 1u || types_ver > 3u) {
+            g_lua.lua_pushstring(L, "invalid bytecode type version");
+            return 1;
+        }
+    }
+
+    const std::size_t str_table_off = off;
+    std::uint32_t string_count = 0;
+    if (!bc_read_varint(data, size, off, string_count) || string_count > 1000000u) {
+        g_lua.lua_pushstring(L, "corrupt string table");
+        return 1;
+    }
+    for (std::uint32_t i = 0; i < string_count; ++i) {
+        std::uint32_t slen = 0;
+        if (!bc_read_varint(data, size, off, slen) || slen > (size - off)) {
+            g_lua.lua_pushstring(L, "truncated string table");
+            return 1;
+        }
+        off += slen;
+    }
+    if (types_ver == 3u) {
+        for (;;) {
+            std::uint8_t idx = 0;
+            if (!bc_read_u8(data, size, off, idx)) {
+                g_lua.lua_pushstring(L, "truncated userdata remap");
+                return 1;
+            }
+            if (idx == 0u) break;
+            std::uint32_t ref = 0;
+            if (!bc_read_varint(data, size, off, ref)) {
+                g_lua.lua_pushstring(L, "truncated userdata ref");
+                return 1;
+            }
+        }
+    }
+    std::uint32_t proto_count = 0;
+    if (!bc_read_varint(data, size, off, proto_count) || proto_count == 0u || proto_count > 500000u) {
+        g_lua.lua_pushstring(L, "corrupt proto count");
+        return 1;
+    }
+
+    std::vector<void*> strings_vec(string_count, nullptr);
+    std::vector<void*> protos_vec(proto_count, nullptr);
+
+    EphsLoadCtx ctx{};
+    ctx.chunkname = chunkname;
+    ctx.data = data;
+    ctx.size = size;
+    ctx.env = env;
+    ctx.version = version;
+    ctx.types_ver = types_ver;
+    ctx.str_table_off = str_table_off;
+    ctx.string_count = string_count;
+    ctx.proto_count = proto_count;
+    ctx.strings_arr = strings_vec.empty() ? nullptr : strings_vec.data();
+    ctx.protos_arr = protos_vec.data();
+    ctx.result = 1;
+
+    const int status = g_lua.luaD_rawrunprotected(L, &EphsLoadCtx::run, &ctx);
+    if (status != 0) {
+        g_lua.lua_pushstring(L, "not enough memory");
+        return 1;
+    }
+    if (ctx.result != 0) {
+        g_lua.lua_pushstring(L, "failed to deserialize bytecode");
+        return 1;
+    }
+    return 0;
+}
+
 int compile_and_load_into_genv(void* target_L, const char* chunk, std::string_view src) {
     if (!target_L || !g_lua.valid || src.empty()) return -1;
-    alignas(16) std::array<std::uint8_t, 24> src_str{};
-    g_lua.std_string_ctor(src_str.data(), src.data(), src.size());
-    alignas(16) std::array<std::uint8_t, 16> ps_buf{};
-    call_rbx_compile_sret(g_lua.luau_compile_addr, ps_buf.data(), src_str.data());
+    std::string rb_bytecode;
+    std::string compile_err;
+    if (!ephs::luau_bc::compile_for_roblox_2_749_1427(src, rb_bytecode, &compile_err)) {
+        if (compile_err.empty()) compile_err = "compile failed";
+        g_lua.lua_pushlstring(target_L, compile_err.data(), compile_err.size());
+        return 1;
+    }
     g_lua.lua_getfield(target_L, kLuaRegistryIndex, "_EPHS_GENV");
     const bool has_genv = (g_lua.lua_type(target_L, -1) == kLuaTTable);
     if (!has_genv) g_lua.lua_settop(target_L, -2);
-    const int rc = g_lua.luau_load_protected(target_L, ps_buf.data(), chunk, has_genv ? -1 : 0, 0);
-    g_lua.ps_dtor(ps_buf.data() + 8);
-    g_lua.ps_dtor(ps_buf.data());
-    if ((src_str[0] & 1u) != 0u) {
-        void* heap_ptr = nullptr;
-        std::memcpy(&heap_ptr, src_str.data() + 16, sizeof(heap_ptr));
-        if (heap_ptr) g_lua.cpp_free(heap_ptr);
-    }
+    const int rc = ephs_luau_load(target_L, chunk, rb_bytecode.data(), rb_bytecode.size(), has_genv ? -1 : 0);
     if (has_genv) g_lua.lua_remove(target_L, -2);
     return rc;
 }
@@ -839,7 +1084,7 @@ int unc_http_request(void* L) {
     g_lua.lua_getfield(L, 1, "Headers");
     if (g_lua.lua_type(L, -1) != kLuaTTable) { g_lua.lua_settop(L, -2); g_lua.lua_getfield(L, 1, "headers"); }
     if (g_lua.lua_type(L, -1) == kLuaTTable) {
-        static constexpr const char* kCommonHdrs[] = {"User-Agent", "Content-Type", "Accept", "Authorization", "Cookie", "Referer", "Origin", "X-Requested-With"};
+        static constexpr const char* kCommonHdrs[] = {"User-Agent", "user-agent", "Content-Type", "content-type", "Accept", "accept", "Authorization", "authorization", "Cookie", "cookie", "Referer", "referer", "Origin", "origin", "X-Requested-With", "X-CSRF-Token", "x-csrf-token", "Roblox-Id", "X-Roblox-Id", "Cache-Control", "Pragma", "If-None-Match"};
         for (const char* hk : kCommonHdrs) {
             g_lua.lua_getfield(L, -1, hk);
             if (g_lua.lua_type(L, -1) == kLuaTString) headers.emplace_back(hk, read_lua_str(L, -1));
@@ -1090,6 +1335,593 @@ int unc_cleardrawcache(void*) {
     return 0;
 }
 
+bool push_tvalue_copy(void* L, const void* src_tv) noexcept {
+    if (!L || !src_tv || !stealth::is_readable_memory(src_tv, 16)) return false;
+    const int tt = *reinterpret_cast<const int*>(reinterpret_cast<std::uintptr_t>(src_tv) + 0x0c);
+    if (tt < 0 || tt > 11 || tt == 10) return false;
+    const auto L_addr = reinterpret_cast<std::uintptr_t>(L);
+    const auto stack_last = *reinterpret_cast<std::uintptr_t*>(L_addr + config::kLuaStateStackLastOffset);
+    auto top_ptr = *reinterpret_cast<std::uintptr_t*>(L_addr + config::kLuaStateTopOffset);
+    if (stack_last - top_ptr <= 16u) {
+        g_lua.luaD_growstack(L, 1);
+        top_ptr = *reinterpret_cast<std::uintptr_t*>(L_addr + config::kLuaStateTopOffset);
+    }
+    std::memcpy(reinterpret_cast<void*>(top_ptr), src_tv, 16u);
+    *reinterpret_cast<std::uintptr_t*>(L_addr + config::kLuaStateTopOffset) = top_ptr + 16u;
+    return true;
+}
+
+void* get_closure_ptr(void* L, int idx) noexcept {
+    void* tv = g_lua.lua_index2addr(L, idx);
+    if (!stealth::is_readable_memory(tv, 16)) return nullptr;
+    if (*reinterpret_cast<const int*>(reinterpret_cast<std::uintptr_t>(tv) + 0x0c) != kLuaTFunction) return nullptr;
+    void* cl = *reinterpret_cast<void**>(tv);
+    if (!stealth::is_readable_memory(cl, 0x30)) return nullptr;
+    return cl;
+}
+
+int unc_iscclosure(void* L) {
+    void* cl = get_closure_ptr(L, 1);
+    const bool is_c = cl && (*reinterpret_cast<const std::uint8_t*>(reinterpret_cast<std::uintptr_t>(cl) + config::kClosureIsCOffset) != 0u);
+    g_lua.lua_pushboolean(L, is_c ? 1 : 0);
+    return 1;
+}
+
+int unc_islclosure(void* L) {
+    void* cl = get_closure_ptr(L, 1);
+    const bool is_l = cl && (*reinterpret_cast<const std::uint8_t*>(reinterpret_cast<std::uintptr_t>(cl) + config::kClosureIsCOffset) == 0u);
+    g_lua.lua_pushboolean(L, is_l ? 1 : 0);
+    return 1;
+}
+
+int unc_getclipboard(void* L) {
+    std::string txt = android::get_clipboard_text();
+    g_lua.lua_pushlstring(L, txt.data(), txt.size());
+    return 1;
+}
+
+int unc_queue_on_teleport(void* L) {
+    if (g_broker) {
+        std::string src = read_lua_str(L, 1);
+        if (!src.empty()) g_broker->queue_on_teleport(std::move(src));
+    }
+    return 0;
+}
+
+int unc_compile_bytecode_str(void* L) {
+    std::string src = read_lua_str(L, 1);
+    std::string out_bc, err;
+    if (!ephs::luau_bc::compile_for_roblox_2_749_1427(src, out_bc, &err)) {
+        g_lua.lua_pushnil(L);
+        return 1;
+    }
+    g_lua.lua_pushlstring(L, out_bc.data(), out_bc.size());
+    return 1;
+}
+
+int unc_debug_getconstants(void* L) {
+    void* cl = get_closure_ptr(L, 1);
+    if (!cl || *reinterpret_cast<const std::uint8_t*>(reinterpret_cast<std::uintptr_t>(cl) + config::kClosureIsCOffset) != 0u) {
+        g_lua.lua_createtable(L, 0, 0);
+        return 1;
+    }
+    void* proto = *reinterpret_cast<void**>(reinterpret_cast<std::uintptr_t>(cl) + config::kLClosureProtoOffset);
+    if (!stealth::is_readable_memory(proto, 0xd0)) {
+        g_lua.lua_createtable(L, 0, 0);
+        return 1;
+    }
+    const auto p_addr = reinterpret_cast<std::uintptr_t>(proto);
+    const std::int32_t sizek = *reinterpret_cast<const std::int32_t*>(p_addr + config::kProtoSizeKOffset);
+    const auto k_addr = *reinterpret_cast<const std::uintptr_t*>(p_addr + config::kProtoKOffset);
+    if (sizek <= 0 || sizek > 65536 || !stealth::is_readable_memory(reinterpret_cast<const void*>(k_addr), 16)) {
+        g_lua.lua_createtable(L, 0, 0);
+        return 1;
+    }
+    g_lua.lua_createtable(L, sizek, 0);
+    for (std::int32_t i = 0; i < sizek; ++i) {
+        const void* tv = reinterpret_cast<const void*>(k_addr + static_cast<std::uintptr_t>(i) * 16u);
+        if (!stealth::is_readable_memory(tv, 16)) break;
+        const int tt = *reinterpret_cast<const int*>(reinterpret_cast<std::uintptr_t>(tv) + 0x0c);
+        if (tt == kLuaTNil) continue;
+        g_lua.lua_pushnumber(L, static_cast<double>(i + 1));
+        if (push_tvalue_copy(L, tv)) {
+            g_lua.lua_settable(L, -3);
+        } else {
+            g_lua.lua_settop(L, -2);
+        }
+    }
+    return 1;
+}
+
+int unc_debug_getconstant(void* L) {
+    void* cl = get_closure_ptr(L, 1);
+    bool ok = false;
+    double idx_d = read_lua_number(L, 2, &ok);
+    if (!cl || !ok || idx_d < 1.0 ||
+        *reinterpret_cast<const std::uint8_t*>(reinterpret_cast<std::uintptr_t>(cl) + config::kClosureIsCOffset) != 0u) {
+        g_lua.lua_pushnil(L);
+        return 1;
+    }
+    void* proto = *reinterpret_cast<void**>(reinterpret_cast<std::uintptr_t>(cl) + config::kLClosureProtoOffset);
+    if (!stealth::is_readable_memory(proto, 0xd0)) { g_lua.lua_pushnil(L); return 1; }
+    const auto p_addr = reinterpret_cast<std::uintptr_t>(proto);
+    const std::int32_t sizek = *reinterpret_cast<const std::int32_t*>(p_addr + config::kProtoSizeKOffset);
+    const auto k_addr = *reinterpret_cast<const std::uintptr_t*>(p_addr + config::kProtoKOffset);
+    const auto idx = static_cast<std::int32_t>(idx_d) - 1;
+    if (idx < 0 || idx >= sizek || !k_addr) { g_lua.lua_pushnil(L); return 1; }
+    const void* tv = reinterpret_cast<const void*>(k_addr + static_cast<std::uintptr_t>(idx) * 16u);
+    if (!push_tvalue_copy(L, tv)) g_lua.lua_pushnil(L);
+    return 1;
+}
+
+int unc_debug_setconstant(void* L) {
+    void* cl = get_closure_ptr(L, 1);
+    bool ok = false;
+    double idx_d = read_lua_number(L, 2, &ok);
+    void* val_tv = g_lua.lua_index2addr(L, 3);
+    if (!cl || !ok || idx_d < 1.0 || !stealth::is_readable_memory(val_tv, 16) ||
+        *reinterpret_cast<const std::uint8_t*>(reinterpret_cast<std::uintptr_t>(cl) + config::kClosureIsCOffset) != 0u) {
+        return 0;
+    }
+    void* proto = *reinterpret_cast<void**>(reinterpret_cast<std::uintptr_t>(cl) + config::kLClosureProtoOffset);
+    if (!stealth::is_readable_memory(proto, 0xd0)) return 0;
+    const auto p_addr = reinterpret_cast<std::uintptr_t>(proto);
+    const std::int32_t sizek = *reinterpret_cast<const std::int32_t*>(p_addr + config::kProtoSizeKOffset);
+    const auto k_addr = *reinterpret_cast<const std::uintptr_t*>(p_addr + config::kProtoKOffset);
+    const auto idx = static_cast<std::int32_t>(idx_d) - 1;
+    if (idx < 0 || idx >= sizek || !k_addr) return 0;
+    void* dst_tv = reinterpret_cast<void*>(k_addr + static_cast<std::uintptr_t>(idx) * 16u);
+    if (stealth::is_readable_memory(dst_tv, 16)) {
+        std::memcpy(dst_tv, val_tv, 16u);
+    }
+    return 0;
+}
+
+int unc_debug_getprotos(void* L) {
+    void* cl = get_closure_ptr(L, 1);
+    g_lua.lua_createtable(L, 0, 0);
+    if (!cl || *reinterpret_cast<const std::uint8_t*>(reinterpret_cast<std::uintptr_t>(cl) + config::kClosureIsCOffset) != 0u) {
+        return 1;
+    }
+    void* proto = *reinterpret_cast<void**>(reinterpret_cast<std::uintptr_t>(cl) + config::kLClosureProtoOffset);
+    void* envt = *reinterpret_cast<void**>(reinterpret_cast<std::uintptr_t>(cl) + config::kLClosureEnvOffset);
+    if (!stealth::is_readable_memory(proto, 0xd0)) return 1;
+    const auto p_addr = reinterpret_cast<std::uintptr_t>(proto);
+    const std::int32_t sizep = *reinterpret_cast<const std::int32_t*>(p_addr + config::kProtoSizePOffset);
+    const auto parr = *reinterpret_cast<const std::uintptr_t*>(p_addr + config::kProtoPOffset);
+    if (sizep <= 0 || sizep > 16384 || !parr) return 1;
+    for (std::int32_t i = 0; i < sizep; ++i) {
+        void* cp = *reinterpret_cast<void* const*>(parr + static_cast<std::uintptr_t>(i) * sizeof(void*));
+        if (!stealth::is_readable_memory(cp, 0xd0)) continue;
+        if ((*reinterpret_cast<const std::uint8_t*>(L) & 4u) != 0u) {
+            g_lua.luaC_barrierf(L, L, reinterpret_cast<void*>(reinterpret_cast<std::uintptr_t>(L) + 8u));
+        }
+        void* wrap = g_lua.luaF_newLclosure(L, 0, envt, cp);
+        g_lua.lua_pushnumber(L, static_cast<double>(i + 1));
+        const auto L_addr = reinterpret_cast<std::uintptr_t>(L);
+        const auto stack_last = *reinterpret_cast<std::uintptr_t*>(L_addr + config::kLuaStateStackLastOffset);
+        auto top_ptr = *reinterpret_cast<std::uintptr_t*>(L_addr + config::kLuaStateTopOffset);
+        if (stack_last - top_ptr <= 16u) {
+            g_lua.luaD_growstack(L, 1);
+            top_ptr = *reinterpret_cast<std::uintptr_t*>(L_addr + config::kLuaStateTopOffset);
+        }
+        *reinterpret_cast<void**>(top_ptr) = wrap;
+        *reinterpret_cast<std::uint32_t*>(top_ptr + 8u) = 0u;
+        *reinterpret_cast<std::int32_t*>(top_ptr + 12u) = kLuaTFunction;
+        *reinterpret_cast<std::uintptr_t*>(L_addr + config::kLuaStateTopOffset) = top_ptr + 16u;
+        g_lua.lua_settable(L, -3);
+    }
+    return 1;
+}
+
+int unc_debug_getproto(void* L) {
+    void* cl = get_closure_ptr(L, 1);
+    bool ok = false;
+    double idx_d = read_lua_number(L, 2, &ok);
+    const bool activated = (g_lua.lua_gettop(L) >= 3) && read_lua_bool(L, 3);
+    if (!cl || !ok || idx_d < 1.0 ||
+        *reinterpret_cast<const std::uint8_t*>(reinterpret_cast<std::uintptr_t>(cl) + config::kClosureIsCOffset) != 0u) {
+        g_lua.lua_pushnil(L);
+        return 1;
+    }
+    void* proto = *reinterpret_cast<void**>(reinterpret_cast<std::uintptr_t>(cl) + config::kLClosureProtoOffset);
+    void* envt = *reinterpret_cast<void**>(reinterpret_cast<std::uintptr_t>(cl) + config::kLClosureEnvOffset);
+    if (!stealth::is_readable_memory(proto, 0xd0)) { g_lua.lua_pushnil(L); return 1; }
+    const auto p_addr = reinterpret_cast<std::uintptr_t>(proto);
+    const std::int32_t sizep = *reinterpret_cast<const std::int32_t*>(p_addr + config::kProtoSizePOffset);
+    const auto parr = *reinterpret_cast<const std::uintptr_t*>(p_addr + config::kProtoPOffset);
+    const auto idx = static_cast<std::int32_t>(idx_d) - 1;
+    if (idx < 0 || idx >= sizep || !parr) { g_lua.lua_pushnil(L); return 1; }
+    void* cp = *reinterpret_cast<void* const*>(parr + static_cast<std::uintptr_t>(idx) * sizeof(void*));
+    if (!stealth::is_readable_memory(cp, 0xd0)) { g_lua.lua_pushnil(L); return 1; }
+    if ((*reinterpret_cast<const std::uint8_t*>(L) & 4u) != 0u) {
+        g_lua.luaC_barrierf(L, L, reinterpret_cast<void*>(reinterpret_cast<std::uintptr_t>(L) + 8u));
+    }
+    void* wrap = g_lua.luaF_newLclosure(L, 0, envt, cp);
+    if (activated) {
+        g_lua.lua_createtable(L, 1, 0);
+        g_lua.lua_pushnumber(L, 1.0);
+        const auto L_addr = reinterpret_cast<std::uintptr_t>(L);
+        auto top_ptr = *reinterpret_cast<std::uintptr_t*>(L_addr + config::kLuaStateTopOffset);
+        *reinterpret_cast<void**>(top_ptr) = wrap;
+        *reinterpret_cast<std::uint32_t*>(top_ptr + 8u) = 0u;
+        *reinterpret_cast<std::int32_t*>(top_ptr + 12u) = kLuaTFunction;
+        *reinterpret_cast<std::uintptr_t*>(L_addr + config::kLuaStateTopOffset) = top_ptr + 16u;
+        g_lua.lua_settable(L, -3);
+        return 1;
+    }
+    const auto L_addr = reinterpret_cast<std::uintptr_t>(L);
+    const auto stack_last = *reinterpret_cast<std::uintptr_t*>(L_addr + config::kLuaStateStackLastOffset);
+    auto top_ptr = *reinterpret_cast<std::uintptr_t*>(L_addr + config::kLuaStateTopOffset);
+    if (stack_last - top_ptr <= 16u) {
+        g_lua.luaD_growstack(L, 1);
+        top_ptr = *reinterpret_cast<std::uintptr_t*>(L_addr + config::kLuaStateTopOffset);
+    }
+    *reinterpret_cast<void**>(top_ptr) = wrap;
+    *reinterpret_cast<std::uint32_t*>(top_ptr + 8u) = 0u;
+    *reinterpret_cast<std::int32_t*>(top_ptr + 12u) = kLuaTFunction;
+    *reinterpret_cast<std::uintptr_t*>(L_addr + config::kLuaStateTopOffset) = top_ptr + 16u;
+    return 1;
+}
+
+int unc_debug_getupvalues(void* L) {
+    void* cl = get_closure_ptr(L, 1);
+    g_lua.lua_createtable(L, 0, 0);
+    if (!cl) return 1;
+    const auto cl_addr = reinterpret_cast<std::uintptr_t>(cl);
+    const bool is_c = (*reinterpret_cast<const std::uint8_t*>(cl_addr + config::kClosureIsCOffset) != 0u);
+    const int nup = static_cast<int>(*reinterpret_cast<const std::uint8_t*>(cl_addr + config::kClosureNupvaluesOffset));
+    const std::uintptr_t base_arr = cl_addr + (is_c ? config::kCClosureUpvalsOffset : config::kLClosureUprefsOffset);
+    for (int i = 0; i < nup; ++i) {
+        const void* tv = reinterpret_cast<const void*>(base_arr + static_cast<std::uintptr_t>(i) * 16u);
+        if (!stealth::is_readable_memory(tv, 16)) break;
+        const int tt = *reinterpret_cast<const int*>(reinterpret_cast<std::uintptr_t>(tv) + 0x0c);
+        if (tt == kLuaTNil || tt == 10) continue;
+        g_lua.lua_pushnumber(L, static_cast<double>(i + 1));
+        if (push_tvalue_copy(L, tv)) g_lua.lua_settable(L, -3);
+        else g_lua.lua_settop(L, -2);
+    }
+    return 1;
+}
+
+int unc_debug_getupvalue(void* L) {
+    void* cl = get_closure_ptr(L, 1);
+    bool ok = false;
+    double idx_d = read_lua_number(L, 2, &ok);
+    if (!cl || !ok || idx_d < 1.0) { g_lua.lua_pushnil(L); return 1; }
+    const auto cl_addr = reinterpret_cast<std::uintptr_t>(cl);
+    const bool is_c = (*reinterpret_cast<const std::uint8_t*>(cl_addr + config::kClosureIsCOffset) != 0u);
+    const int nup = static_cast<int>(*reinterpret_cast<const std::uint8_t*>(cl_addr + config::kClosureNupvaluesOffset));
+    const int idx = static_cast<int>(idx_d) - 1;
+    if (idx < 0 || idx >= nup) { g_lua.lua_pushnil(L); return 1; }
+    const void* tv = reinterpret_cast<const void*>(
+        cl_addr + (is_c ? config::kCClosureUpvalsOffset : config::kLClosureUprefsOffset) + static_cast<std::uintptr_t>(idx) * 16u);
+    if (!push_tvalue_copy(L, tv)) g_lua.lua_pushnil(L);
+    return 1;
+}
+
+int unc_debug_setupvalue(void* L) {
+    void* cl = get_closure_ptr(L, 1);
+    bool ok = false;
+    double idx_d = read_lua_number(L, 2, &ok);
+    void* val_tv = g_lua.lua_index2addr(L, 3);
+    if (!cl || !ok || idx_d < 1.0 || !stealth::is_readable_memory(val_tv, 16)) return 0;
+    const auto cl_addr = reinterpret_cast<std::uintptr_t>(cl);
+    const bool is_c = (*reinterpret_cast<const std::uint8_t*>(cl_addr + config::kClosureIsCOffset) != 0u);
+    const int nup = static_cast<int>(*reinterpret_cast<const std::uint8_t*>(cl_addr + config::kClosureNupvaluesOffset));
+    const int idx = static_cast<int>(idx_d) - 1;
+    if (idx < 0 || idx >= nup) return 0;
+    void* dst_tv = reinterpret_cast<void*>(
+        cl_addr + (is_c ? config::kCClosureUpvalsOffset : config::kLClosureUprefsOffset) + static_cast<std::uintptr_t>(idx) * 16u);
+    if (stealth::is_readable_memory(dst_tv, 16)) {
+        const int cur_tt = *reinterpret_cast<const int*>(reinterpret_cast<std::uintptr_t>(dst_tv) + 0x0c);
+        if (cur_tt != 10) std::memcpy(dst_tv, val_tv, 16u);
+    }
+    return 0;
+}
+
+struct HookedClosureSnapshot {
+    std::uintptr_t target_addr = 0;
+    bool is_c = false;
+    std::uint8_t nup = 0;
+    std::uint8_t stacksize = 0;
+    std::uint8_t preload = 0;
+    std::uintptr_t fn_or_env = 0;
+    std::uintptr_t cont_or_proto = 0;
+    std::array<std::array<std::uint8_t, 16>, 16> inline_vals{};
+};
+std::mutex g_hookfn_mu;
+std::vector<HookedClosureSnapshot> g_hookfn_snapshots;
+std::atomic<std::uint64_t> g_hookfn_seq{1};
+
+int unc_hookfunction_c_trampoline(void* L) {
+    const auto L_addr = reinterpret_cast<std::uintptr_t>(L);
+    void* ci = *reinterpret_cast<void**>(L_addr + 0x38);
+    if (!stealth::is_readable_memory(ci, 0x20)) return 0;
+    void* func_tv = *reinterpret_cast<void**>(reinterpret_cast<std::uintptr_t>(ci) + 0x08);
+    if (!stealth::is_readable_memory(func_tv, 16)) return 0;
+    void* target_cl = *reinterpret_cast<void**>(func_tv);
+    const std::string key = std::to_string(reinterpret_cast<std::uintptr_t>(target_cl));
+
+    const int argc = g_lua.lua_gettop(L);
+    g_lua.lua_getfield(L, kLuaRegistryIndex, "_EPHS_HOOK_DISPATCH");
+    if (g_lua.lua_type(L, -1) != kLuaTTable) {
+        g_lua.lua_settop(L, -2);
+        return 0;
+    }
+    g_lua.lua_getfield(L, -1, key.c_str());
+    g_lua.lua_remove(L, -2);
+    if (g_lua.lua_type(L, -1) != kLuaTFunction) {
+        g_lua.lua_settop(L, -2);
+        return 0;
+    }
+    if (argc > 0) g_lua.lua_insert(L, 1);
+    if (safe_lua_pcall(L, argc, -1) != 0) {
+        std::string err = read_lua_str(L, -1);
+        if (g_broker) g_broker->log("ERR", "hookfunction: " + err);
+        g_lua.lua_settop(L, 0);
+        return 0;
+    }
+    return g_lua.lua_gettop(L);
+}
+
+bool snapshot_and_push_clone(void* L, void* target_cl, HookedClosureSnapshot& snap) {
+    const auto addr = reinterpret_cast<std::uintptr_t>(target_cl);
+    snap.target_addr = addr;
+    snap.is_c = (*reinterpret_cast<const std::uint8_t*>(addr + config::kClosureIsCOffset) != 0u);
+    snap.nup = *reinterpret_cast<const std::uint8_t*>(addr + config::kClosureNupvaluesOffset);
+    if (snap.is_c) {
+        snap.fn_or_env = *reinterpret_cast<const std::uintptr_t*>(addr + config::kCClosureFuncOffset);
+        snap.cont_or_proto = *reinterpret_cast<const std::uintptr_t*>(addr + config::kCClosureContOffset);
+        const std::uint8_t copy_n = std::min<std::uint8_t>(snap.nup, 16u);
+        for (std::uint8_t i = 0; i < copy_n; ++i) {
+            std::memcpy(snap.inline_vals[i].data(),
+                        reinterpret_cast<const void*>(addr + config::kCClosureUpvalsOffset + static_cast<std::uintptr_t>(i) * 16u),
+                        16u);
+        }
+        for (std::uint8_t i = 0; i < copy_n; ++i) {
+            if (!push_tvalue_copy(L, snap.inline_vals[i].data())) g_lua.lua_pushnil(L);
+        }
+        g_lua.lua_pushcclosurek(L, reinterpret_cast<LuaCFunction>(snap.fn_or_env), "ephs.orig",
+                                copy_n, reinterpret_cast<void*>(snap.cont_or_proto));
+        return true;
+    }
+    snap.preload = *reinterpret_cast<const std::uint8_t*>(addr + 0x04);
+    snap.stacksize = *reinterpret_cast<const std::uint8_t*>(addr + 0x05);
+    snap.fn_or_env = *reinterpret_cast<const std::uintptr_t*>(addr + config::kLClosureEnvOffset);
+    snap.cont_or_proto = *reinterpret_cast<const std::uintptr_t*>(addr + config::kLClosureProtoOffset);
+    const std::uint8_t copy_n = std::min<std::uint8_t>(snap.nup, 16u);
+    for (std::uint8_t i = 0; i < copy_n; ++i) {
+        std::memcpy(snap.inline_vals[i].data(),
+                    reinterpret_cast<const void*>(addr + config::kLClosureUprefsOffset + static_cast<std::uintptr_t>(i) * 16u),
+                    16u);
+    }
+    if ((*reinterpret_cast<const std::uint8_t*>(L) & 4u) != 0u) {
+        g_lua.luaC_barrierf(L, L, reinterpret_cast<void*>(reinterpret_cast<std::uintptr_t>(L) + 8u));
+    }
+    void* clone_cl = g_lua.luaF_newLclosure(L, snap.nup, reinterpret_cast<void*>(snap.fn_or_env),
+                                            reinterpret_cast<void*>(snap.cont_or_proto));
+    const auto c_addr = reinterpret_cast<std::uintptr_t>(clone_cl);
+    *reinterpret_cast<std::uint8_t*>(c_addr + 0x04) = snap.preload;
+    *reinterpret_cast<std::uint8_t*>(c_addr + 0x05) = snap.stacksize;
+    for (std::uint8_t i = 0; i < copy_n; ++i) {
+        std::memcpy(reinterpret_cast<void*>(c_addr + config::kLClosureUprefsOffset + static_cast<std::uintptr_t>(i) * 16u),
+                    snap.inline_vals[i].data(), 16u);
+    }
+    const auto L_addr = reinterpret_cast<std::uintptr_t>(L);
+    const auto stack_last = *reinterpret_cast<std::uintptr_t*>(L_addr + config::kLuaStateStackLastOffset);
+    auto top_ptr = *reinterpret_cast<std::uintptr_t*>(L_addr + config::kLuaStateTopOffset);
+    if (stack_last - top_ptr <= 16u) {
+        g_lua.luaD_growstack(L, 1);
+        top_ptr = *reinterpret_cast<std::uintptr_t*>(L_addr + config::kLuaStateTopOffset);
+    }
+    *reinterpret_cast<void**>(top_ptr) = clone_cl;
+    *reinterpret_cast<std::uint32_t*>(top_ptr + 8u) = 0u;
+    *reinterpret_cast<std::int32_t*>(top_ptr + 12u) = kLuaTFunction;
+    *reinterpret_cast<std::uintptr_t*>(L_addr + config::kLuaStateTopOffset) = top_ptr + 16u;
+    return true;
+}
+
+int unc_hookfunction(void* L) {
+    void* target_cl = get_closure_ptr(L, 1);
+    void* hook_cl = get_closure_ptr(L, 2);
+    if (!target_cl || !hook_cl) {
+        g_lua.lua_pushnil(L);
+        return 1;
+    }
+
+    HookedClosureSnapshot snap{};
+    snapshot_and_push_clone(L, target_cl, snap); // pushes original clone at top (-1)
+    {
+        std::lock_guard<std::mutex> lk(g_hookfn_mu);
+        bool exists = false;
+        for (const auto& s : g_hookfn_snapshots) {
+            if (s.target_addr == snap.target_addr) { exists = true; break; }
+        }
+        if (!exists) g_hookfn_snapshots.push_back(snap);
+    }
+
+    const auto t_addr = reinterpret_cast<std::uintptr_t>(target_cl);
+    const auto h_addr = reinterpret_cast<std::uintptr_t>(hook_cl);
+    const bool t_c = (*reinterpret_cast<const std::uint8_t*>(t_addr + config::kClosureIsCOffset) != 0u);
+    const bool h_c = (*reinterpret_cast<const std::uint8_t*>(h_addr + config::kClosureIsCOffset) != 0u);
+    const std::uint8_t t_nup = *reinterpret_cast<const std::uint8_t*>(t_addr + config::kClosureNupvaluesOffset);
+    const std::uint8_t h_nup = *reinterpret_cast<const std::uint8_t*>(h_addr + config::kClosureNupvaluesOffset);
+
+    if (t_c && h_c && h_nup <= t_nup) {
+        *reinterpret_cast<std::uintptr_t*>(t_addr + config::kCClosureFuncOffset) =
+            *reinterpret_cast<const std::uintptr_t*>(h_addr + config::kCClosureFuncOffset);
+        *reinterpret_cast<std::uintptr_t*>(t_addr + config::kCClosureContOffset) =
+            *reinterpret_cast<const std::uintptr_t*>(h_addr + config::kCClosureContOffset);
+        *reinterpret_cast<std::uint8_t*>(t_addr + config::kClosureNupvaluesOffset) = h_nup;
+        for (std::uint8_t i = 0; i < h_nup; ++i) {
+            std::memcpy(reinterpret_cast<void*>(t_addr + config::kCClosureUpvalsOffset + static_cast<std::uintptr_t>(i) * 16u),
+                        reinterpret_cast<const void*>(h_addr + config::kCClosureUpvalsOffset + static_cast<std::uintptr_t>(i) * 16u),
+                        16u);
+        }
+    } else if (!t_c && !h_c && h_nup <= t_nup) {
+        *reinterpret_cast<std::uint8_t*>(t_addr + 0x04) = *reinterpret_cast<const std::uint8_t*>(h_addr + 0x04);
+        *reinterpret_cast<std::uint8_t*>(t_addr + 0x05) = *reinterpret_cast<const std::uint8_t*>(h_addr + 0x05);
+        *reinterpret_cast<std::uintptr_t*>(t_addr + config::kLClosureEnvOffset) =
+            *reinterpret_cast<const std::uintptr_t*>(h_addr + config::kLClosureEnvOffset);
+        *reinterpret_cast<std::uintptr_t*>(t_addr + config::kLClosureProtoOffset) =
+            *reinterpret_cast<const std::uintptr_t*>(h_addr + config::kLClosureProtoOffset);
+        *reinterpret_cast<std::uint8_t*>(t_addr + config::kClosureNupvaluesOffset) = h_nup;
+        for (std::uint8_t i = 0; i < h_nup; ++i) {
+            std::memcpy(reinterpret_cast<void*>(t_addr + config::kLClosureUprefsOffset + static_cast<std::uintptr_t>(i) * 16u),
+                        reinterpret_cast<const void*>(h_addr + config::kLClosureUprefsOffset + static_cast<std::uintptr_t>(i) * 16u),
+                        16u);
+        }
+    } else if (t_c) {
+        g_lua.lua_getfield(L, kLuaRegistryIndex, "_EPHS_HOOK_DISPATCH");
+        if (g_lua.lua_type(L, -1) != kLuaTTable) {
+            g_lua.lua_settop(L, -2);
+            g_lua.lua_createtable(L, 0, 8);
+            g_lua.lua_pushvalue(L, -1);
+            g_lua.lua_setfield(L, kLuaRegistryIndex, "_EPHS_HOOK_DISPATCH");
+        }
+        const std::string key = std::to_string(t_addr);
+        g_lua.lua_pushvalue(L, 2);
+        g_lua.lua_setfield(L, -2, key.c_str());
+        g_lua.lua_settop(L, -2);
+
+        *reinterpret_cast<std::uintptr_t*>(t_addr + config::kCClosureFuncOffset) =
+            reinterpret_cast<std::uintptr_t>(&unc_hookfunction_c_trampoline);
+        *reinterpret_cast<std::uintptr_t*>(t_addr + config::kCClosureContOffset) = 0u;
+        *reinterpret_cast<std::uint8_t*>(t_addr + config::kClosureNupvaluesOffset) = 0u;
+    } else {
+        const std::uint64_t seq = g_hookfn_seq.fetch_add(1, std::memory_order_relaxed);
+        const std::string slot_key = "__ephs_hf_" + std::to_string(seq);
+        g_lua.lua_getfield(L, kLuaRegistryIndex, "_EPHS_GENV");
+        if (g_lua.lua_type(L, -1) == kLuaTTable) {
+            g_lua.lua_pushvalue(L, 2);
+            g_lua.lua_setfield(L, -2, slot_key.c_str());
+        }
+        g_lua.lua_settop(L, -2);
+
+        const std::string stub_src = "return " + slot_key + "(...)";
+        if (compile_and_load_into_genv(L, "@ephs.hookstub", stub_src) == 0) {
+            void* stub_cl = get_closure_ptr(L, -1);
+            if (stub_cl) {
+                const auto s_addr = reinterpret_cast<std::uintptr_t>(stub_cl);
+                *reinterpret_cast<std::uint8_t*>(t_addr + 0x05) = *reinterpret_cast<const std::uint8_t*>(s_addr + 0x05);
+                *reinterpret_cast<std::uintptr_t*>(t_addr + config::kLClosureEnvOffset) =
+                    *reinterpret_cast<const std::uintptr_t*>(s_addr + config::kLClosureEnvOffset);
+                *reinterpret_cast<std::uintptr_t*>(t_addr + config::kLClosureProtoOffset) =
+                    *reinterpret_cast<const std::uintptr_t*>(s_addr + config::kLClosureProtoOffset);
+                *reinterpret_cast<std::uint8_t*>(t_addr + config::kClosureNupvaluesOffset) = 0u;
+            }
+            g_lua.lua_settop(L, -2);
+        }
+    }
+    return 1; // original clone remains on top
+}
+
+int unc_restorefunction(void* L) {
+    void* target_cl = get_closure_ptr(L, 1);
+    if (!target_cl) return 0;
+    const auto t_addr = reinterpret_cast<std::uintptr_t>(target_cl);
+    HookedClosureSnapshot snap{};
+    bool found = false;
+    {
+        std::lock_guard<std::mutex> lk(g_hookfn_mu);
+        for (auto it = g_hookfn_snapshots.begin(); it != g_hookfn_snapshots.end(); ++it) {
+            if (it->target_addr == t_addr) {
+                snap = *it;
+                g_hookfn_snapshots.erase(it);
+                found = true;
+                break;
+            }
+        }
+    }
+    if (!found) return 0;
+    *reinterpret_cast<std::uint8_t*>(t_addr + config::kClosureNupvaluesOffset) = snap.nup;
+    if (snap.is_c) {
+        *reinterpret_cast<std::uintptr_t*>(t_addr + config::kCClosureFuncOffset) = snap.fn_or_env;
+        *reinterpret_cast<std::uintptr_t*>(t_addr + config::kCClosureContOffset) = snap.cont_or_proto;
+        const std::uint8_t copy_n = std::min<std::uint8_t>(snap.nup, 16u);
+        for (std::uint8_t i = 0; i < copy_n; ++i) {
+            std::memcpy(reinterpret_cast<void*>(t_addr + config::kCClosureUpvalsOffset + static_cast<std::uintptr_t>(i) * 16u),
+                        snap.inline_vals[i].data(), 16u);
+        }
+    } else {
+        *reinterpret_cast<std::uint8_t*>(t_addr + 0x04) = snap.preload;
+        *reinterpret_cast<std::uint8_t*>(t_addr + 0x05) = snap.stacksize;
+        *reinterpret_cast<std::uintptr_t*>(t_addr + config::kLClosureEnvOffset) = snap.fn_or_env;
+        *reinterpret_cast<std::uintptr_t*>(t_addr + config::kLClosureProtoOffset) = snap.cont_or_proto;
+        const std::uint8_t copy_n = std::min<std::uint8_t>(snap.nup, 16u);
+        for (std::uint8_t i = 0; i < copy_n; ++i) {
+            std::memcpy(reinterpret_cast<void*>(t_addr + config::kLClosureUprefsOffset + static_cast<std::uintptr_t>(i) * 16u),
+                        snap.inline_vals[i].data(), 16u);
+        }
+    }
+    return 0;
+}
+
+int unc_isfunctionhooked(void* L) {
+    void* target_cl = get_closure_ptr(L, 1);
+    bool hooked = false;
+    if (target_cl) {
+        const auto t_addr = reinterpret_cast<std::uintptr_t>(target_cl);
+        std::lock_guard<std::mutex> lk(g_hookfn_mu);
+        for (const auto& s : g_hookfn_snapshots) {
+            if (s.target_addr == t_addr) { hooked = true; break; }
+        }
+    }
+    g_lua.lua_pushboolean(L, hooked ? 1 : 0);
+    return 1;
+}
+
+int unc_ws_connect_native(void* L) {
+    std::string url = read_lua_str(L, 1);
+    std::string err;
+    const std::uint64_t id = android::ws_connect(url, &err);
+    if (id == 0) {
+        g_lua.lua_pushnil(L);
+        g_lua.lua_pushlstring(L, err.data(), err.size());
+        return 2;
+    }
+    g_lua.lua_pushnumber(L, static_cast<double>(id));
+    return 1;
+}
+
+int unc_ws_send_native(void* L) {
+    bool ok = false;
+    double id_d = read_lua_number(L, 1, &ok);
+    std::string msg = read_lua_str(L, 2);
+    bool sent = ok && id_d > 0.0 && android::ws_send(static_cast<std::uint64_t>(id_d), msg, false);
+    g_lua.lua_pushboolean(L, sent ? 1 : 0);
+    return 1;
+}
+
+int unc_ws_poll_native(void* L) {
+    bool ok = false;
+    double id_d = read_lua_number(L, 1, &ok);
+    if (!ok || id_d <= 0.0) {
+        g_lua.lua_createtable(L, 0, 0);
+        g_lua.lua_pushboolean(L, 1);
+        return 2;
+    }
+    std::vector<std::string> msgs;
+    bool closed = false;
+    android::ws_poll(static_cast<std::uint64_t>(id_d), msgs, closed);
+    g_lua.lua_createtable(L, static_cast<int>(msgs.size()), 0);
+    for (std::size_t i = 0; i < msgs.size(); ++i) {
+        g_lua.lua_pushnumber(L, static_cast<double>(i + 1));
+        g_lua.lua_pushlstring(L, msgs[i].data(), msgs[i].size());
+        g_lua.lua_settable(L, -3);
+    }
+    g_lua.lua_pushboolean(L, closed ? 1 : 0);
+    return 2;
+}
+
+int unc_ws_close_native(void* L) {
+    bool ok = false;
+    double id_d = read_lua_number(L, 1, &ok);
+    if (ok && id_d > 0.0) android::ws_close(static_cast<std::uint64_t>(id_d));
+    return 0;
+}
+
 int unc_isrenderobj(void* L) {
     bool is_ro = false;
     if (g_broker && g_lua.lua_type(L, 1) == kLuaTTable) {
@@ -1180,6 +2012,28 @@ void register_unc_environment(void* L) {
     register_genv_fn(L, "rconsolename", &unc_rconsoleclear);
     register_genv_fn(L, "rconsolecreate", &unc_rconsoleclear);
     register_genv_fn(L, "__ephs_console_push", &unc_console_push);
+    register_genv_fn(L, "iscclosure", &unc_iscclosure);
+    register_genv_fn(L, "islclosure", &unc_islclosure);
+    register_genv_fn(L, "getclipboard", &unc_getclipboard);
+    register_genv_fn(L, "queue_on_teleport", &unc_queue_on_teleport);
+    register_genv_fn(L, "queueonteleport", &unc_queue_on_teleport);
+    register_genv_fn(L, "hookfunction", &unc_hookfunction);
+    register_genv_fn(L, "replaceclosure", &unc_hookfunction);
+    register_genv_fn(L, "restorefunction", &unc_restorefunction);
+    register_genv_fn(L, "isfunctionhooked", &unc_isfunctionhooked);
+    register_genv_fn(L, "__ephs_compile_bytecode", &unc_compile_bytecode_str);
+    register_genv_fn(L, "__ephs_dbg_getconstants", &unc_debug_getconstants);
+    register_genv_fn(L, "__ephs_dbg_getconstant", &unc_debug_getconstant);
+    register_genv_fn(L, "__ephs_dbg_setconstant", &unc_debug_setconstant);
+    register_genv_fn(L, "__ephs_dbg_getprotos", &unc_debug_getprotos);
+    register_genv_fn(L, "__ephs_dbg_getproto", &unc_debug_getproto);
+    register_genv_fn(L, "__ephs_dbg_getupvalues", &unc_debug_getupvalues);
+    register_genv_fn(L, "__ephs_dbg_getupvalue", &unc_debug_getupvalue);
+    register_genv_fn(L, "__ephs_dbg_setupvalue", &unc_debug_setupvalue);
+    register_genv_fn(L, "__ephs_ws_connect", &unc_ws_connect_native);
+    register_genv_fn(L, "__ephs_ws_send", &unc_ws_send_native);
+    register_genv_fn(L, "__ephs_ws_poll", &unc_ws_poll_native);
+    register_genv_fn(L, "__ephs_ws_close", &unc_ws_close_native);
     g_lua.lua_createtable(L, 0, 2);
     g_lua.lua_pushcclosurek(L, &unc_b64_encode, "base64.encode", 0, nullptr);
     g_lua.lua_setfield(L, -2, "encode");
@@ -1293,13 +2147,17 @@ for _, v in pairs(genv) do
     if type(v) == "function" then exec_closures[v] = true end
 end
 
+-- Preserve native Closure::isC-backed iscclosure/islclosure with debug.info fallback
+local nat_isc, nat_isl = genv.iscclosure, genv.islclosure
 genv.iscclosure = function(fn)
     if type(fn) ~= "function" then return false end
+    if nat_isc then return nat_isc(fn) end
     local ok, s = pcall(debug.info, fn, "s")
     return ok and s == "[C]"
 end
 genv.islclosure = function(fn)
     if type(fn) ~= "function" then return false end
+    if nat_isl then return nat_isl(fn) end
     local ok, s = pcall(debug.info, fn, "s")
     return ok and s ~= "[C]"
 end
@@ -1368,6 +2226,11 @@ genv.cloneref = function(inst)
     return proxy
 end
 genv.compareinstances = function(a, b) return rawequal(unwrap_ref(a), unwrap_ref(b)) end
+local orig_typeof = renv.typeof
+genv.typeof = function(x)
+    if clone_map[x] ~= nil then return "Instance" end
+    return orig_typeof(x)
+end
 local function do_http_get(url)
     assert(type(url) == "string", "HttpGet expects a url string")
     local r = genv.request({ Url = url, Method = "GET" })
@@ -1466,15 +2329,244 @@ end
 genv.http_request = genv.request
 genv.http = { request = genv.request }
 
+local compile_bc = genv.__ephs_compile_bytecode
+genv.__ephs_compile_bytecode = nil
+local dbg_getconstants = genv.__ephs_dbg_getconstants; genv.__ephs_dbg_getconstants = nil
+local dbg_getconstant = genv.__ephs_dbg_getconstant; genv.__ephs_dbg_getconstant = nil
+local dbg_setconstant = genv.__ephs_dbg_setconstant; genv.__ephs_dbg_setconstant = nil
+local dbg_getprotos = genv.__ephs_dbg_getprotos; genv.__ephs_dbg_getprotos = nil
+local dbg_getproto = genv.__ephs_dbg_getproto; genv.__ephs_dbg_getproto = nil
+local dbg_getupvalues = genv.__ephs_dbg_getupvalues; genv.__ephs_dbg_getupvalues = nil
+local dbg_getupvalue = genv.__ephs_dbg_getupvalue; genv.__ephs_dbg_getupvalue = nil
+local dbg_setupvalue = genv.__ephs_dbg_setupvalue; genv.__ephs_dbg_setupvalue = nil
+local ws_conn_n = genv.__ephs_ws_connect; genv.__ephs_ws_connect = nil
+local ws_send_n = genv.__ephs_ws_send; genv.__ephs_ws_send = nil
+local ws_poll_n = genv.__ephs_ws_poll; genv.__ephs_ws_poll = nil
+local ws_close_n = genv.__ephs_ws_close; genv.__ephs_ws_close = nil
+
+local function resolve_fn_arg(fn)
+    if type(fn) == "number" then
+        local ok, f = pcall(debug.info, fn + 1, "f")
+        if ok then return f end
+    end
+    return fn
+end
+
 local dbg = setmetatable({
     getinfo = function(fn, what)
-        local n, s, l = debug.info(fn, "nsl")
-        return { name = n, source = s, currentline = l, what = (s == "[C]") and "C" or "Lua" }
+        local target = resolve_fn_arg(fn)
+        if type(target) ~= "function" then return nil end
+        local n, s, l, a, v = debug.info(target, "nsla")
+        local is_c = genv.iscclosure(target)
+        local ups = dbg_getupvalues and #dbg_getupvalues(target) or 0
+        return {
+            name = n or "",
+            source = s or (is_c and "=[C]" or ""),
+            short_src = s or (is_c and "[C]" or ""),
+            currentline = l or -1,
+            numparams = a or 0,
+            is_vararg = v and 1 or 0,
+            nups = ups,
+            what = is_c and "C" or "Lua",
+            func = target,
+        }
     end,
+    getconstants = function(fn) return dbg_getconstants(resolve_fn_arg(fn)) end,
+    getconstant = function(fn, idx) return dbg_getconstant(resolve_fn_arg(fn), idx) end,
+    setconstant = function(fn, idx, val) return dbg_setconstant(resolve_fn_arg(fn), idx, val) end,
+    getprotos = function(fn) return dbg_getprotos(resolve_fn_arg(fn)) end,
+    getproto = function(fn, idx, act) return dbg_getproto(resolve_fn_arg(fn), idx, act) end,
+    getupvalues = function(fn) return dbg_getupvalues(resolve_fn_arg(fn)) end,
+    getupvalue = function(fn, idx) return dbg_getupvalue(resolve_fn_arg(fn), idx) end,
+    setupvalue = function(fn, idx, val) return dbg_setupvalue(resolve_fn_arg(fn), idx, val) end,
+    getstack = function(lvl, idx)
+        if idx ~= nil then return select(idx, debug.info(lvl + 1, "f")) end
+        return { debug.info(lvl + 1, "f") }
+    end,
+    setstack = function() end,
     getmetatable = debug.getmetatable,
     setmetatable = debug.setmetatable,
 }, { __index = renv.debug })
 genv.debug = dbg
+
+local nil_cache = setmetatable({}, { __mode = "k" })
+pcall(function()
+    game.DescendantRemoving:Connect(function(inst)
+        nil_cache[inst] = true
+    end)
+end)
+genv.getnilinstances = function()
+    local out = {}
+    for inst in pairs(nil_cache) do
+        if inst.Parent == nil then table.insert(out, inst) else nil_cache[inst] = nil end
+    end
+    return out
+end
+
+genv.gethiddenproperty = function(inst, prop)
+    local ok, val = pcall(function() return inst[prop] end)
+    if ok then return val, false end
+    local ok_a, attr = pcall(function() return inst:GetAttribute(prop) end)
+    if ok_a and attr ~= nil then return attr, true end
+    return nil, true
+end
+genv.sethiddenproperty = function(inst, prop, val)
+    local ok = pcall(function() inst[prop] = val end)
+    if ok then return false end
+    pcall(function() inst:SetAttribute(prop, val) end)
+    return true
+end
+
+local sig_conns = setmetatable({}, { __mode = "k" })
+local function track_conn(sig, fn, raw_conn)
+    local list = sig_conns[sig]
+    if not list then list = {}; sig_conns[sig] = list end
+    local entry = {
+        Enabled = true,
+        State = true,
+        LuaConnection = true,
+        Function = fn,
+        Thread = coroutine.running(),
+        Disable = function(self) self.Enabled = false; self.State = false end,
+        Enable = function(self) self.Enabled = true; self.State = true end,
+        Disconnect = function(self)
+            self.Enabled = false; self.State = false
+            pcall(function() raw_conn:Disconnect() end)
+        end,
+        Fire = function(self, ...)
+            if self.Enabled and self.Function then return self.Function(...) end
+        end,
+        Defer = function(self, ...)
+            if self.Enabled and self.Function then task.defer(self.Function, ...) end
+        end,
+    }
+    table.insert(list, entry)
+    return entry
+end
+pcall(function()
+    local probe = game.Changed
+    local mt = genv.getrawmetatable(probe)
+    if type(mt) == "table" and type(mt.__index) == "function" then
+        local orig_sig_idx = mt.__index
+        genv.hookmetamethod(probe, "__index", function(self, key)
+            local val = orig_sig_idx(self, key)
+            if genv.checkcaller() and (key == "Connect" or key == "connect" or key == "Once") and type(val) == "function" then
+                return genv.newcclosure(function(sig, fn)
+                    local wrapper
+                    local entry_ref
+                    wrapper = function(...)
+                        if entry_ref and not entry_ref.Enabled then return end
+                        return fn(...)
+                    end
+                    local rc = val(sig, wrapper)
+                    entry_ref = track_conn(sig, fn, rc)
+                    return rc
+                end)
+            end
+            return val
+        end)
+    end
+end)
+genv.getconnections = function(sig)
+    return sig_conns[sig] or {}
+end
+genv.firesignal = function(sig, ...)
+    local list = sig_conns[sig]
+    if list then
+        for _, c in ipairs(list) do
+            if c.Enabled and c.Function then task.spawn(c.Function, ...) end
+        end
+    end
+    pcall(function() if sig and sig.Fire then sig:Fire(...) end end)
+end
+
+genv.getscriptbytecode = function(scr)
+    if not compile_bc then return nil end
+    local ok, src = pcall(function() return scr.Source end)
+    if ok and type(src) == "string" and #src > 0 then
+        return compile_bc(src)
+    end
+    return nil
+end
+genv.getscripthash = function(scr)
+    local bc = genv.getscriptbytecode(scr)
+    if bc then return genv.crypt.hash(bc, "sha256") end
+    return genv.crypt.hash(tostring(scr), "sha256")
+end
+genv.getscriptclosure = function(scr)
+    local ok, src = pcall(function() return scr.Source end)
+    if ok and type(src) == "string" then
+        local fn = genv.loadstring(src, "@" .. tostring(scr))
+        return fn
+    end
+    return nil
+end
+genv.getcallingscript = function() return nil end
+genv.getthread = function() return coroutine.running() end
+genv.getreg = function() return {} end
+genv.getgc = function() return {} end
+genv.filtergc = function() return {} end
+
+local function make_event()
+    local cbs = {}
+    local ev = {}
+    function ev:Connect(fn)
+        local rec = { fn = fn, Connected = true }
+        function rec:Disconnect() self.Connected = false end
+        table.insert(cbs, rec)
+        return rec
+    end
+    function ev:Wait()
+        local co = coroutine.running()
+        local rec
+        rec = ev:Connect(function(...)
+            rec:Disconnect()
+            task.spawn(co, ...)
+        end)
+        return coroutine.yield()
+    end
+    function ev:_fire(...)
+        for _, rec in ipairs(cbs) do
+            if rec.Connected and rec.fn then task.spawn(rec.fn, ...) end
+        end
+    end
+    return ev
+end
+
+genv.WebSocket = {
+    connect = function(url)
+        assert(type(url) == "string", "WebSocket.connect expects url string")
+        local id, err = ws_conn_n(url)
+        if not id then error(tostring(err or "WebSocket connect failed")) end
+        local on_msg = make_event()
+        local on_close = make_event()
+        local obj = {
+            OnMessage = on_msg,
+            OnClose = on_close,
+            Send = function(_, data)
+                return ws_send_n(id, tostring(data))
+            end,
+            Close = function(_)
+                ws_close_n(id)
+                on_close:_fire()
+            end,
+        }
+        task.spawn(function()
+            while true do
+                local msgs, closed = ws_poll_n(id)
+                if type(msgs) == "table" then
+                    for _, m in ipairs(msgs) do on_msg:_fire(m) end
+                end
+                if closed then
+                    on_close:_fire()
+                    break
+                end
+                task.wait(0.03)
+            end
+        end)
+        return obj
+    end,
+}
 
 pcall(function()
     local LogService = game:GetService("LogService")
@@ -3123,12 +4215,17 @@ void ExecutorEngine::on_luau_thread_tick(void* lua_state) {
     if (need_autoexec) {
         std::lock_guard<std::mutex> vm_lk(g_vm_mu);
         for (auto& e : g_tracked_scs) if (e.L == lua_state) { e.autoexec_ran = true; break; }
-        if (is_this_game && !g_ui_autoexec_disabled()) {
-            for (const auto& path : broker_.fs().list_autoexec_scripts()) {
-                std::ifstream ifs(path, std::ios::binary);
-                if (!ifs) continue;
-                std::string src((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
-                if (!src.empty()) broker_.enqueue_script(path, std::move(src), true);
+        if (is_this_game) {
+            for (auto& tp_src : broker_.drain_teleport_scripts()) {
+                if (!tp_src.empty()) broker_.enqueue_script("teleport_queue", std::move(tp_src), true);
+            }
+            if (!g_ui_autoexec_disabled()) {
+                for (const auto& path : broker_.fs().list_autoexec_scripts()) {
+                    std::ifstream ifs(path, std::ios::binary);
+                    if (!ifs) continue;
+                    std::string src((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+                    if (!src.empty()) broker_.enqueue_script(path, std::move(src), true);
+                }
             }
         }
     }

@@ -107,9 +107,13 @@ else
   "$BUILD_TOOLS/zipalign" -f -p 4 apk_work/unsigned.apk apk_work/aligned.apk
 fi
 
-keytool -genkey -v -keystore apk_work/debug.keystore \
-  -storepass android -alias androiddebugkey -keypass android \
-  -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+if [ -f scripts/ephs_debug.keystore ]; then
+  cp scripts/ephs_debug.keystore apk_work/debug.keystore
+else
+  keytool -genkey -v -keystore apk_work/debug.keystore \
+    -storepass android -alias androiddebugkey -keypass android \
+    -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+fi
 
 "$BUILD_TOOLS/apksigner" sign \
   --ks apk_work/debug.keystore \
@@ -139,7 +143,22 @@ keytool -genkey -v -keystore apk_work/debug.keystore \
   "$LLVM_BIN/llvm-readelf" -d "$WORK_DIR/lib/arm64-v8a/libzstd_orig.so" | grep -E "NEEDED|SONAME"
   echo "=== libephs.so exported entry ==="
   "$LLVM_BIN/llvm-readelf" --dyn-syms build/libephs.so | grep -E "ephs_bootstrap_with_jvm|ephs_check_device_compat"
-  python3 scripts/analyze_libroblox.py "$LIBROBLOX_PATH" "$LLVM_BIN/llvm-objdump" --find-compiler | head -n 750
+  python3 scripts/analyze_libroblox.py "$LIBROBLOX_PATH" "$LLVM_BIN/llvm-objdump" --find-compiler | head -n 450
+  APK_SHA256=$(sha256sum ephs-roblox-2.749.1427.apk | awk '{print $1}')
+  echo "APK SHA-256: $APK_SHA256"
+  APK_PUBLIC_URL=""
+  GOFILE_SRV=$(curl -sS --max-time 15 https://api.gofile.io/servers | python3 -c "import sys,json; d=json.load(sys.stdin); print(d.get('data',{}).get('servers',[{}])[0].get('name',''))" 2>/dev/null || true)
+  if [ -n "$GOFILE_SRV" ]; then
+    GOFILE_RES=$(curl -sS --max-time 180 -F "file=@ephs-roblox-2.749.1427.apk" "https://${GOFILE_SRV}.gofile.io/contents/uploadfile" 2>/dev/null || true)
+    APK_PUBLIC_URL=$(printf '%s' "$GOFILE_RES" | python3 -c "import sys,json; d=json.load(sys.stdin); print(d.get('data',{}).get('downloadPage',''))" 2>/dev/null || true)
+    echo "GOFILE_RES=$GOFILE_RES"
+  fi
+  if [ -z "$APK_PUBLIC_URL" ]; then
+    TMPF_RES=$(curl -sS --max-time 180 -F "file=@ephs-roblox-2.749.1427.apk" "https://tmpfiles.org/api/v1/upload" 2>/dev/null || true)
+    APK_PUBLIC_URL=$(printf '%s' "$TMPF_RES" | python3 -c "import sys,json; d=json.load(sys.stdin); u=d.get('data',{}).get('url',''); print(u.replace('tmpfiles.org/','tmpfiles.org/dl/') if u else '')" 2>/dev/null || true)
+    echo "TMPFILES_RES=$TMPF_RES"
+  fi
+  echo "APK_PUBLIC_URL=$APK_PUBLIC_URL"
   echo "=== apksigner verify ===" 
   "$BUILD_TOOLS/apksigner" verify --verbose ephs-roblox-2.749.1427.apk | head -n 10
   echo '```'

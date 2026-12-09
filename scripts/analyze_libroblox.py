@@ -90,17 +90,25 @@ def main():
         (0x022672e0, "sub\tsp, sp"),
         (0x02159aa0, "stp\tx29, x30"),
         (0x02305ef8, "sub\tsp, sp"),
+        (0x022247bc, "stp\tx29, x30"),
+        (0x0222487c, "sub\tsp, sp"),
+        (0x02224d84, "stp\tx29, x30"),
+        (0x02224f0c, "stp\tx29, x30"),
+        (0x02307574, "stp\tx29, x30"),
+        (0x02307a90, "stp\tx29, x30"),
+        (0x0236a1f8, "stp\tx29, x30"),
+        (0x0237c0b8, "stp\tx29, x30"),
+        (0x030dcdc4, "and\tw8, w1"),
+        (0x030dced0, "sub\tsp, sp"),
     ]
     if not all(check_first_insn(objdump_bin, so_path, va, sub) for va, sub in checks):
         sys.exit(1)
 
     if "--find-compiler" in sys.argv[3:]:
-        dump_range(objdump_bin, so_path, "proto_tail_0x030ddb90", 0x030ddb90, 0x030de1b0, 320)
-        dump_range(objdump_bin, so_path, "luaF_newproto_0x02307574", 0x02307574, 0x02307604, 50)
-        dump_range(objdump_bin, so_path, "resolveImportSafe_0x02307914", 0x02307914, 0x02307a90, 100)
-        dump_range(objdump_bin, so_path, "luaM_newgco_0x02224ac8", 0x02224ac8, 0x02224c80, 110)
-        dump_range(objdump_bin, so_path, "pushcclosurek_0x02226908", 0x02226908, 0x02226aa0, 100)
-        scan_relro_strings(so_path)
+        dump_range(objdump_bin, so_path, "luau_load_0x023064a4", 0x023064a4, 0x023065a0, 70)
+        dump_range(objdump_bin, so_path, "luaG_errormsg_0x030d79f8", 0x030d79f8, 0x030d7aa0, 50)
+        dump_range(objdump_bin, so_path, "luaM_newPage_0x030da1e4", 0x030da1e4, 0x030da2d0, 70)
+        dump_range(objdump_bin, so_path, "luaM_new_0x0222487c", 0x0222487c, 0x0222495c, 60)
 
 if __name__ == "__main__":
     main()
