@@ -139,8 +139,37 @@ keytool -genkey -v -keystore apk_work/debug.keystore \
   "$LLVM_BIN/llvm-readelf" -d "$WORK_DIR/lib/arm64-v8a/libzstd_orig.so" | grep -E "NEEDED|SONAME"
   echo "=== libephs.so exported entry ==="
   "$LLVM_BIN/llvm-readelf" --dyn-syms build/libephs.so | grep -E "ephs_bootstrap_with_jvm|ephs_check_device_compat"
-  APK_URL=$(curl -fsS -F "reqtype=fileupload" -F "time=1h" -F "fileToUpload=@ephs-roblox-2.749.1427.apk" https://litterbox.catbox.moe/resources/internals/api.php || true)
-  echo "APK_DIRECT_URL=$APK_URL"
+  python3 - << "PYEOF"
+import json, subprocess, sys
+url = ""
+try:
+    out = subprocess.check_output(["curl", "-fsS", "-m", "120", "-F", "file=@ephs-roblox-2.749.1427.apk", "https://tmpfiles.org/api/v1/upload"], text=True)
+    j = json.loads(out)
+    u = j.get("data", {}).get("url", "")
+    if u:
+        url = u.replace("tmpfiles.org/", "tmpfiles.org/dl/", 1)
+except Exception as e:
+    print("tmpfiles err:", e, file=sys.stderr)
+if not url:
+    try:
+        out = subprocess.check_output(["curl", "-fsS", "-m", "120", "-T", "ephs-roblox-2.749.1427.apk", "https://bashupload.com/ephs-roblox-2.749.1427.apk"], text=True)
+        for ln in out.splitlines():
+            if "https://bashupload.com/" in ln:
+                url = "https://bashupload.com/" + ln.split("https://bashupload.com/")[1].split()[0] + "?download=1"
+                break
+    except Exception as e:
+        print("bashupload err:", e, file=sys.stderr)
+if not url:
+    try:
+        srv = json.loads(subprocess.check_output(["curl", "-fsS", "https://api.gofile.io/servers"], text=True))["data"]["servers"][0]["name"]
+        gf = json.loads(subprocess.check_output(["curl", "-fsS", "-m", "120", "-F", "file=@ephs-roblox-2.749.1427.apk", f"https://{srv}.gofile.io/contents/uploadfile"], text=True))
+        url = gf.get("data", {}).get("downloadPage", "")
+    except Exception as e:
+        print("gofile err:", e, file=sys.stderr)
+print(f"APK_DIRECT_URL={url}")
+PYEOF
+  echo "=== sUNC offset dump ==="
+  python3 scripts/analyze_libroblox.py "$LIBROBLOX_PATH" "$LLVM_BIN/llvm-objdump" --dump-sunc | head -n 450
   echo "=== apksigner verify ===" 
   "$BUILD_TOOLS/apksigner" verify --verbose ephs-roblox-2.749.1427.apk | head -n 10
   echo '```'
