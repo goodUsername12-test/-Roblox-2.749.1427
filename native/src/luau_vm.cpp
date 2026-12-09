@@ -1,5 +1,6 @@
 #include "ephs/luau_vm.hpp"
 #include "ephs/android_storage.hpp"
+#include "ephs/device_compat.hpp"
 #include "ephs/arm64_hook.hpp"
 #include "ephs/delta_ui.hpp"
 #include "ephs/stealth_guard.hpp"
@@ -62,6 +63,9 @@ std::atomic<jint> g_ui_touch_ptr_id{-1};
 std::atomic<bool> g_input_hook_done{false};
 std::atomic<bool> g_egl_swap_seen{false};
 std::atomic<int> g_input_hook_attempts{0};
+std::atomic<std::int64_t> g_last_input_retry_ms{0};
+std::atomic<int> g_active_gfx_backend{0}; // 0=Auto, 1=Vulkan, 2=OpenGLES
+std::atomic<bool> g_input_touch_logged{false};
 std::mutex g_input_hook_mu;
 
 using FnWaitingHybridStep = int (*)(void*, void*);
@@ -1650,6 +1654,12 @@ bool dispatch_roblox_touch_to_ui(jint ptr_id, jfloat x, jfloat y, jint rbx_event
         g_ui->viewport_width(), g_ui->viewport_height(),
         px, py);
 
+    if (!g_input_touch_logged.exchange(true, std::memory_order_acq_rel) && g_broker) {
+        g_broker->log("INFO", "Touch hook active (view=" + std::to_string(view_w) + "x" + std::to_string(view_h) +
+                               " -> vp=" + std::to_string(static_cast<int>(g_ui->viewport_width())) + "x" +
+                               std::to_string(static_cast<int>(g_ui->viewport_height())) + ").");
+    }
+
     const jint active_ptr = g_ui_touch_ptr_id.load(std::memory_order_acquire);
     if (rbx_event == 0) {
         if (active_ptr == -1 || active_ptr == ptr_id) {
@@ -1663,7 +1673,7 @@ bool dispatch_roblox_touch_to_ui(jint ptr_id, jfloat x, jfloat y, jint rbx_event
 
     if (active_ptr == ptr_id) {
         g_ui->on_touch(action, px, py);
-        if (rbx_event == 2) {
+        if (rbx_event == 2 || rbx_event == 3) {
             g_ui_touch_ptr_id.store(-1, std::memory_order_release);
         }
         return true;
@@ -1827,11 +1837,16 @@ void build_overlay_vertices(std::vector<drawing::Vertex2D>& verts, float vw, flo
 
 void maybe_retry_input_hook() {
     if (g_input_hook_done.load(std::memory_order_acquire)) return;
-    int tries = g_input_hook_attempts.fetch_add(1, std::memory_order_relaxed);
-    if (tries < 30 && (tries == 0 || (tries % 5 == 0))) {
-        if (try_install_jni_input_hook() && g_broker) {
-            g_broker->log("INFO", "Installed JNI NativeInputInterface touch hook.");
-        }
+    if (g_input_hook_attempts.load(std::memory_order_relaxed) >= 120) return;
+    const auto now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+    const auto prev_ms = g_last_input_retry_ms.load(std::memory_order_relaxed);
+    if (prev_ms != 0 && (now_ms - prev_ms) < 500) return;
+    std::int64_t expected_ms = prev_ms;
+    if (!g_last_input_retry_ms.compare_exchange_strong(expected_ms, now_ms, std::memory_order_acq_rel)) return;
+    g_input_hook_attempts.fetch_add(1, std::memory_order_relaxed);
+    if (try_install_jni_input_hook() && g_broker) {
+        g_broker->log("INFO", "Installed JNI NativeInputInterface touch hook (single + batch).");
     }
 }
 
@@ -1841,7 +1856,8 @@ EGLBoolean hooked_egl_swap_buffers(EGLDisplay dpy, EGLSurface surf) {
     if (!g_orig_egl_swap) return EGL_FALSE;
     maybe_retry_input_hook();
 
-    if (g_ui && g_broker &&
+    if (g_active_gfx_backend.load(std::memory_order_acquire) != 1 &&
+        g_ui && g_broker &&
         dpy != EGL_NO_DISPLAY && surf != EGL_NO_SURFACE &&
         eglGetCurrentDisplay() == dpy &&
         eglGetCurrentContext() != EGL_NO_CONTEXT &&
@@ -2358,6 +2374,15 @@ VKAPI_ATTR VkResult VKAPI_CALL hooked_vk_create_instance(
     const VkInstanceCreateInfo* pCreateInfo,
     const VkAllocationCallbacks* pAllocator,
     VkInstance* pInstance) {
+    if (!g_orig_vk_gipa && g_orig_dlsym) {
+        if (void* vk = dlopen("libvulkan.so", RTLD_NOW | RTLD_NOLOAD)) {
+            g_orig_vk_gipa = reinterpret_cast<PFN_vkGetInstanceProcAddr>(g_orig_dlsym(vk, "vkGetInstanceProcAddr"));
+            dlclose(vk);
+        }
+        if (!g_orig_vk_gipa) {
+            g_orig_vk_gipa = reinterpret_cast<PFN_vkGetInstanceProcAddr>(g_orig_dlsym(RTLD_DEFAULT, "vkGetInstanceProcAddr"));
+        }
+    }
     if (!g_orig_vk_create_instance && g_orig_vk_gipa) {
         g_orig_vk_create_instance = reinterpret_cast<PFN_vkCreateInstance>(
             g_orig_vk_gipa(VK_NULL_HANDLE, "vkCreateInstance"));
@@ -2375,6 +2400,15 @@ VKAPI_ATTR VkResult VKAPI_CALL hooked_vk_create_device(
     const VkDeviceCreateInfo* pCreateInfo,
     const VkAllocationCallbacks* pAllocator,
     VkDevice* pDevice) {
+    if (!g_orig_vk_gipa && g_orig_dlsym) {
+        if (void* vk = dlopen("libvulkan.so", RTLD_NOW | RTLD_NOLOAD)) {
+            g_orig_vk_gipa = reinterpret_cast<PFN_vkGetInstanceProcAddr>(g_orig_dlsym(vk, "vkGetInstanceProcAddr"));
+            dlclose(vk);
+        }
+        if (!g_orig_vk_gipa) {
+            g_orig_vk_gipa = reinterpret_cast<PFN_vkGetInstanceProcAddr>(g_orig_dlsym(RTLD_DEFAULT, "vkGetInstanceProcAddr"));
+        }
+    }
     if (!g_orig_vk_create_device && g_orig_vk_gipa) {
         g_orig_vk_create_device = reinterpret_cast<PFN_vkCreateDevice>(
             g_orig_vk_gipa(g_vk_instance.load(std::memory_order_acquire), "vkCreateDevice"));
@@ -2598,7 +2632,6 @@ VKAPI_ATTR VkResult VKAPI_CALL hooked_vk_queue_present(
                             std::memcpy(mapped, verts.data(), vbytes);
                             df->unmap_mem(df->device, fr.vbo_mem);
 
-                            df->reset_fences(df->device, 1, &fr.fence);
                             df->reset_cmd_buf(fr.cmd, 0);
 
                             VkCommandBufferBeginInfo bi{};
@@ -2636,8 +2669,10 @@ VKAPI_ATTR VkResult VKAPI_CALL hooked_vk_queue_present(
                                 df->cmd_draw(fr.cmd, static_cast<std::uint32_t>(verts.size()), 1, 0, 0);
                                 df->cmd_end_render_pass(fr.cmd);
 
-                                if (df->end_cmd_buf(fr.cmd) == VK_SUCCESS) {
-                                    std::vector<VkPipelineStageFlags> wait_stages(
+                                if (df->end_cmd_buf(fr.cmd) == VK_SUCCESS &&
+                                    df->reset_fences(df->device, 1, &fr.fence) == VK_SUCCESS) {
+                                    static thread_local std::vector<VkPipelineStageFlags> wait_stages;
+                                    wait_stages.assign(
                                         pPresentInfo->waitSemaphoreCount,
                                         VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
                                     VkSubmitInfo si{};
@@ -2653,6 +2688,13 @@ VKAPI_ATTR VkResult VKAPI_CALL hooked_vk_queue_present(
                                     if (df->queue_submit(sub_q, 1, &si, fr.fence) == VK_SUCCESS) {
                                         overlay_wait_sem = fr.overlay_sem;
                                         submitted_overlay = true;
+                                        if (g_active_gfx_backend.exchange(1, std::memory_order_acq_rel) != 1 && g_ui) {
+                                            g_ui->set_device_summary(
+                                                "ABI: arm64-v8a | GFX: Vulkan (rot " +
+                                                std::to_string(st->pretransform_deg) + ")");
+                                        }
+                                    } else {
+                                        st->disabled = true;
                                     }
                                 }
                             }
@@ -3012,6 +3054,25 @@ bool ExecutorEngine::start() {
         return false;
     }
 
+    bool vtable_ok = false;
+    if (mod.size > config::kVtableWaitingHybridStepSlotRva + sizeof(std::uintptr_t)) {
+        const auto* vt_slot = reinterpret_cast<const std::uintptr_t*>(mod.base + config::kVtableWaitingHybridStepSlotRva);
+        if (stealth::is_readable_memory(vt_slot, sizeof(std::uintptr_t)) &&
+            *vt_slot == mod.base + config::kFnWaitingHybridStepRva) {
+            vtable_ok = true;
+        }
+    }
+
+    const auto dev_prof = compat::probe_current_device();
+    const auto compat_dec = compat::select_compatible_library(dev_prof, mod.valid_elf_header, vtable_ok);
+    broker_.log(compat_dec.compatible ? "INFO" : "WARN", compat_dec.reason);
+    if (!compat_dec.compatible) {
+        status_.libroblox_found = mod.valid_elf_header;
+        status_.libroblox_base = mod.base;
+        status_.gate_reason = compat_dec.reason;
+        return false;
+    }
+
     status_.libroblox_found = true;
     status_.libroblox_base = mod.base;
     g_lua.resolve(mod.base);
@@ -3019,6 +3080,7 @@ bool ExecutorEngine::start() {
 
     static hook::HookManager s_hooks;
     static ui::DeltaOverlayController s_ui(broker_);
+    s_ui.set_device_summary(compat::format_device_summary(dev_prof, compat_dec));
     s_ui.set_permission_callback(&perm_prompt_cb, nullptr);
     s_ui.set_clipboard_callback(&clip_paste_cb, nullptr);
     g_hooks = &s_hooks;

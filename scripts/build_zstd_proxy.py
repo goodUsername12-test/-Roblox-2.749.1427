@@ -124,6 +124,50 @@ static void* open_sibling_lib(const char* name, int flags) {{
     return h;
 }}
 
+static int is_binary_translation_present(void) {{
+    FILE* f = fopen("/proc/self/maps", "r");
+    if (!f) return 0;
+    char line[512];
+    int translated = 0;
+    while (fgets(line, sizeof(line), f)) {{
+        if (strstr(line, "libndk_translation") != NULL || strstr(line, "libhoudini") != NULL) {{
+            translated = 1;
+            break;
+        }}
+    }}
+    fclose(f);
+    return translated;
+}}
+
+static void* open_compatible_ephs_lib(void) {{
+    static const char* const kCandidates[] = {{
+        "libephs_arm64_2_749_1427.so",
+        "libephs_arm64.so",
+        "libephs.so",
+    }};
+    if (is_binary_translation_present()) {{
+        void* log_h = dlopen("liblog.so", RTLD_NOW | RTLD_NOLOAD);
+        if (log_h) {{
+            typedef int (*FnLogPrint)(int, const char*, const char*, ...);
+            FnLogPrint logp = (FnLogPrint)dlsym(log_h, "__android_log_print");
+            if (logp) logp(5, "zstd-jni", "Binary translation detected; bypassing EPHS and forwarding zstd only.");
+        }}
+        return NULL;
+    }}
+    for (size_t i = 0; i < sizeof(kCandidates) / sizeof(kCandidates[0]); ++i) {{
+        void* h = open_sibling_lib(kCandidates[i], RTLD_NOW | RTLD_LOCAL);
+        if (!h) continue;
+        typedef int (*FnCompat)(void);
+        FnCompat chk = (FnCompat)dlsym(h, "ephs_check_device_compat");
+        if (chk && chk() == 0) {{
+            dlclose(h);
+            continue;
+        }}
+        return h;
+    }}
+    return NULL;
+}}
+
 static void resolve_zstd_symbols(void) {{
     init_self_dir();
     g_orig_handle = open_sibling_lib("libzstd_orig.so", RTLD_NOW | RTLD_NOLOAD);
@@ -153,7 +197,7 @@ JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void* reserved) {{
     pthread_once(&g_resolve_once, resolve_zstd_symbols);
 
     if (!g_ephs_handle) {{
-        g_ephs_handle = open_sibling_lib("libephs.so", RTLD_NOW | RTLD_LOCAL);
+        g_ephs_handle = open_compatible_ephs_lib();
     }}
     if (g_ephs_handle) {{
         typedef void (*FnBootstrap)(JavaVM*);

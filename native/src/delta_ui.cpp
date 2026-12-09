@@ -331,6 +331,16 @@ void DeltaOverlayController::set_viewport(float width, float height) noexcept {
     pill_y_ = std::clamp(pill_y_, 8.0f, std::max(8.0f, vh_ - p.h - 8.0f));
 }
 
+void DeltaOverlayController::set_device_summary(std::string summary) {
+    std::lock_guard<std::mutex> lk(mu_);
+    device_summary_ = std::move(summary);
+}
+
+std::string DeltaOverlayController::device_summary() const {
+    std::lock_guard<std::mutex> lk(mu_);
+    return device_summary_;
+}
+
 void DeltaOverlayController::set_editor_text(std::string text) {
     std::lock_guard<std::mutex> lk(mu_);
     if (script_tabs_.empty()) script_tabs_.push_back({"Main.luau", ""});
@@ -855,6 +865,10 @@ void DeltaOverlayController::build_draw_list(std::vector<drawing::Vertex2D>& out
         sy += 28.0f * s;
         append_bitmap_text_tris(out_verts, cx + 10.0f * s, sy, 1.4f * s, live_hooks_verified ? accent_green : accent_amber,
                                 live_hooks_verified ? "Offsets 2.749.1427: VERIFIED" : "Offsets 2.749.1427: GATED");
+        sy += 24.0f * s;
+        std::string dev_line = device_summary_;
+        if (dev_line.size() > 54) dev_line.resize(54);
+        append_bitmap_text_tris(out_verts, cx + 10.0f * s, sy, 1.25f * s, text_muted, dev_line);
         static constexpr const char* kSBtns[4] = {"Allow Files", "Toggle Auto", "Toggle ESP", "Tablet Opt"};
         const int sbidxs[4] = {0, 1, 2, 4};
         for (int b = 0; b < 4; ++b) {

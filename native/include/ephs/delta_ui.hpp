@@ -58,6 +58,9 @@ public:
     bool tablet_optimizer_enabled() const noexcept { return tablet_optimizer_enabled_; }
     void set_tablet_optimizer_enabled(bool v) noexcept { tablet_optimizer_enabled_ = v; }
 
+    void set_device_summary(std::string summary);
+    std::string device_summary() const;
+
     void set_editor_text(std::string text);
     std::string editor_text() const;
     void add_script_tab(std::string title, std::string content);
@@ -124,6 +127,7 @@ private:
     float drag_start_x_ = 0.0f;
     float drag_start_y_ = 0.0f;
 
+    std::string device_summary_ = "ABI: pending | GFX: Auto";
     std::vector<ScriptTabBuffer> script_tabs_;
     int active_script_idx_ = 0;
 

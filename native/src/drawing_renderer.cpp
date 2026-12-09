@@ -212,6 +212,7 @@ int map_roblox_input_state_to_android_action(int rbx_event_type) noexcept {
     if (rbx_event_type == 0) return 0; // ACTION_DOWN
     if (rbx_event_type == 1) return 2; // ACTION_MOVE
     if (rbx_event_type == 2) return 1; // ACTION_UP
+    if (rbx_event_type == 3) return 3; // ACTION_CANCEL
     return -1;
 }
 

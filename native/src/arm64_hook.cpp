@@ -73,15 +73,18 @@ bool write_protected_memory(std::uintptr_t addr, const void* src, size_t len, bo
     const int orig_prot = (restore_prot >= 0) ? restore_prot : query_page_prot(addr);
     if (orig_prot < 0 && !make_exec) return false;
 
+    const bool already_rw = (!make_exec && orig_prot >= 0 && (orig_prot & PROT_WRITE) != 0);
     // Never request simultaneous PROT_WRITE | PROT_EXEC (RWX) to avoid SELinux/anti-tamper flags.
-    if (mprotect(reinterpret_cast<void*>(page_start), page_end - page_start, PROT_READ | PROT_WRITE) != 0) {
-        return false;
+    if (!already_rw) {
+        if (mprotect(reinterpret_cast<void*>(page_start), page_end - page_start, PROT_READ | PROT_WRITE) != 0) {
+            return false;
+        }
     }
     std::memcpy(reinterpret_cast<void*>(addr), src, len);
     if (make_exec) {
         __builtin___clear_cache(reinterpret_cast<char*>(addr), reinterpret_cast<char*>(addr + len));
         mprotect(reinterpret_cast<void*>(page_start), page_end - page_start, PROT_READ | PROT_EXEC);
-    } else if (orig_prot >= 0 && orig_prot != (PROT_READ | PROT_WRITE)) {
+    } else if (!already_rw && orig_prot >= 0 && orig_prot != (PROT_READ | PROT_WRITE)) {
         mprotect(reinterpret_cast<void*>(page_start), page_end - page_start, orig_prot);
     }
     return true;

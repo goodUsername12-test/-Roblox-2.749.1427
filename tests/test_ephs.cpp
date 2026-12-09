@@ -2,6 +2,7 @@
 #include "ephs/arm64_hook.hpp"
 #include "ephs/config_2_749_1427.hpp"
 #include "ephs/delta_ui.hpp"
+#include "ephs/device_compat.hpp"
 #include "ephs/drawing_renderer.hpp"
 #include "ephs/luau_vm.hpp"
 #include "ephs/stealth_guard.hpp"
@@ -321,11 +322,12 @@ int main() {
         CHECK(vk_shaders::kOverlayFragSpv[1] == 0x00010000u);
     }
 
-    // 9. Roblox input DP->pixel scaling, enum mapping (0=DOWN, 1=MOVE, 2=UP), and pill tap->open
+    // 9. Roblox input DP->pixel scaling, enum mapping (0=DOWN, 1=MOVE, 2=UP, 3=CANCEL), and pill tap->open
     {
         CHECK(drawing::map_roblox_input_state_to_android_action(0) == 0);
         CHECK(drawing::map_roblox_input_state_to_android_action(1) == 2);
         CHECK(drawing::map_roblox_input_state_to_android_action(2) == 1);
+        CHECK(drawing::map_roblox_input_state_to_android_action(3) == 3);
         CHECK(drawing::map_roblox_input_state_to_android_action(99) == -1);
 
         float px = 0.0f, py = 0.0f;
@@ -346,6 +348,72 @@ int main() {
         CHECK(u3.on_touch(drawing::map_roblox_input_state_to_android_action(2), sx, sy));
         CHECK(u3.is_expanded());
         std::filesystem::remove_all(std::filesystem::temp_directory_path() / "ephs_v52_test");
+    }
+
+    // 10. Device Compatibility Detection & Library Auto-Redirection
+    {
+        using namespace ephs::compat;
+        CHECK(parse_abi_string("arm64-v8a") == CpuAbi::Arm64V8a);
+        CHECK(parse_abi_string("x86_64") == CpuAbi::X86_64);
+        CHECK(parse_abi_string("armeabi-v7a") == CpuAbi::ArmeabiV7a);
+
+        const auto mp_tr = parse_proc_maps(
+            "74010000-74020000 r-xp 0 /system/lib64/libndk_translation.so\n"
+            "74030000-74040000 r-xp 0 /data/app/lib/arm64/libroblox.so\n"
+            "74050000-74060000 r-xp 0 /system/lib64/libvulkan.so\n");
+        CHECK(mp_tr.translation == BinaryTranslation::NdkTranslation);
+        CHECK(mp_tr.libroblox_loaded);
+        CHECK(mp_tr.vulkan_loaded);
+
+        const auto mp_nat = parse_proc_maps(
+            "74030000-74040000 r-xp 0 /data/app/lib/arm64/libroblox.so\n"
+            "74050000-74060000 r-xp 0 /vendor/lib64/hw/vulkan.mt6768.so\n");
+        CHECK(mp_nat.translation == BinaryTranslation::None);
+        CHECK(mp_nat.vulkan_loaded);
+
+        CHECK(classify_gpu_family("PowerVR Rogue GE8320") == GpuFamily::PowerVR);
+        CHECK(classify_gpu_family("Adreno (TM) 740") == GpuFamily::Adreno);
+        CHECK(classify_gpu_family("Mali-G78") == GpuFamily::Mali);
+
+        DeviceProfile ok_vk{};
+        ok_vk.compile_abi = CpuAbi::Arm64V8a;
+        ok_vk.runtime_abi = CpuAbi::Arm64V8a;
+        ok_vk.translation = BinaryTranslation::None;
+        ok_vk.android_sdk = 31;
+        ok_vk.vulkan_loaded = true;
+        ok_vk.preferred_gfx = GraphicsBackend::Vulkan;
+        const auto dec_vk = select_compatible_library(ok_vk, true, true);
+        CHECK(dec_vk.compatible);
+        CHECK(dec_vk.selected_target == LibraryTarget::Arm64_2_749_1427_Vulkan);
+        CHECK(dec_vk.selected_library_name == "libephs.so");
+
+        DeviceProfile ok_gl = ok_vk;
+        ok_gl.vulkan_loaded = false;
+        ok_gl.egl_loaded = true;
+        ok_gl.preferred_gfx = GraphicsBackend::OpenGLES;
+        const auto dec_gl = select_compatible_library(ok_gl, true, true);
+        CHECK(dec_gl.compatible);
+        CHECK(dec_gl.selected_target == LibraryTarget::Arm64_2_749_1427_OpenGLES);
+
+        DeviceProfile bad_tr = ok_vk;
+        bad_tr.runtime_abi = CpuAbi::X86_64;
+        bad_tr.translation = BinaryTranslation::NdkTranslation;
+        const auto dec_tr = select_compatible_library(bad_tr, true, true);
+        CHECK(!dec_tr.compatible);
+        CHECK(dec_tr.selected_target == LibraryTarget::None);
+
+        const auto dec_ver = select_compatible_library(ok_vk, true, false);
+        CHECK(!dec_ver.compatible);
+
+        const std::string sum = format_device_summary(ok_vk, dec_vk);
+        CHECK(sum.find("arm64-v8a") != std::string::npos);
+        CHECK(sum.find("Vulkan") != std::string::npos);
+
+        unc::RuntimeBroker b4(std::filesystem::temp_directory_path() / "ephs_compat_ui_test");
+        ui::DeltaOverlayController u4(b4);
+        u4.set_device_summary(sum);
+        CHECK(u4.device_summary() == sum);
+        std::filesystem::remove_all(std::filesystem::temp_directory_path() / "ephs_compat_ui_test");
     }
 
     std::cout << "EPHS host test summary: " << g_passed << " passed, " << g_failed << " failed.\n";

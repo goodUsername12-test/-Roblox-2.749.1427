@@ -71,6 +71,9 @@ echo "Stock libroblox.so SHA-256: $STOCK_ROBLOX_SHA256"
 rm -f "$WORK_DIR"/META-INF/*.SF "$WORK_DIR"/META-INF/*.RSA "$WORK_DIR"/META-INF/*.DSA \
       "$WORK_DIR"/META-INF/*.EC "$WORK_DIR"/META-INF/MANIFEST.MF
 
+# Inventory ABIs inside source archive before pruning unsupported ABIs
+echo "ABIs present in base archive:"
+ls -1 "$WORK_DIR/lib" || true
 # Ship arm64-v8a only (matches Delta packaging, cuts APK size ~50%, prevents non-arm64 ABI selection)
 rm -rf "$WORK_DIR/lib/armeabi-v7a" "$WORK_DIR/lib/x86_64" "$WORK_DIR/lib/x86"
 
@@ -135,10 +138,9 @@ keytool -genkey -v -keystore apk_work/debug.keystore \
   echo "=== libzstd_orig.so SONAME ==="
   "$LLVM_BIN/llvm-readelf" -d "$WORK_DIR/lib/arm64-v8a/libzstd_orig.so" | grep -E "NEEDED|SONAME"
   echo "=== libephs.so exported entry ==="
-  "$LLVM_BIN/llvm-readelf" --dyn-syms build/libephs.so | grep -E "ephs_bootstrap_with_jvm"
+  "$LLVM_BIN/llvm-readelf" --dyn-syms build/libephs.so | grep -E "ephs_bootstrap_with_jvm|ephs_check_device_compat"
   echo "=== apksigner verify ===" 
   "$BUILD_TOOLS/apksigner" verify --verbose ephs-roblox-2.749.1427.apk | head -n 10
   echo '```'
 } > /tmp/ci_rep.txt
 gh issue comment 1 --body-file /tmp/ci_rep.txt || true
-

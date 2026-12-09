@@ -1,4 +1,5 @@
 #include "ephs/android_storage.hpp"
+#include "ephs/device_compat.hpp"
 #include "ephs/luau_vm.hpp"
 #include "ephs/unc_runtime.hpp"
 
@@ -49,6 +50,11 @@ JavaVM* discover_java_vm() noexcept {
 #endif
 
 void bootstrap_thread() {
+    const auto prof = ephs::compat::probe_current_device();
+    if (prof.compile_abi != ephs::compat::CpuAbi::Arm64V8a ||
+        prof.translation != ephs::compat::BinaryTranslation::None) {
+        return;
+    }
 #ifdef __ANDROID__
     if (!ephs::android::get_java_vm()) {
         for (int i = 0; i < 100; ++i) {
@@ -81,15 +87,29 @@ void ensure_bootstrap_started() {
 
 #ifdef __ANDROID__
 extern "C" __attribute__((visibility("default")))
+int ephs_check_device_compat() {
+    const auto prof = ephs::compat::probe_current_device();
+    if (prof.compile_abi != ephs::compat::CpuAbi::Arm64V8a) return 0;
+    if (prof.translation != ephs::compat::BinaryTranslation::None) return 0;
+    if (prof.android_sdk > 0 && prof.android_sdk < 26) return 0;
+    return 1;
+}
+
+extern "C" __attribute__((visibility("default")))
 void ephs_bootstrap_with_jvm(JavaVM* vm) {
     if (vm) {
         ephs::android::set_java_vm(vm);
+    }
+    if (ephs_check_device_compat() == 0) {
+        return;
     }
     ensure_bootstrap_started();
 }
 
 __attribute__((constructor, visibility("hidden")))
 void ephs_module_init() {
-    ensure_bootstrap_started();
+    if (ephs_check_device_compat() != 0) {
+        ensure_bootstrap_started();
+    }
 }
 #endif

@@ -12,6 +12,7 @@ set(EPHS_CORE_SOURCES
     native/src/unc_runtime.cpp
     native/src/delta_ui.cpp
     native/src/android_storage.cpp
+    native/src/device_compat.cpp
     native/src/luau_vm.cpp
 )
 

@@ -12,6 +12,7 @@ add_library(ephs SHARED
     src/unc_runtime.cpp
     src/delta_ui.cpp
     src/android_storage.cpp
+    src/device_compat.cpp
     src/luau_vm.cpp
     src/main.cpp
 )
