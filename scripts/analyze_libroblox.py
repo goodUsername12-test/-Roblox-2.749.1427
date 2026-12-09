@@ -11,7 +11,7 @@ def check_first_insn(objdump_bin: str, so_path: str, va: int, expected_sub: str)
     print(f"CHECK 0x{va:08x} ({expected_sub}): {'OK' if ok else 'FAIL'}")
     return ok
 
-def dump_range(objdump_bin: str, so_path: str, title: str, start: int, stop: int, max_lines: int = 160) -> list[str]:
+def dump_range(objdump_bin: str, so_path: str, title: str, start: int, stop: int, max_lines: int = 140) -> list[str]:
     print(f"=== {title} (0x{start:x}..0x{stop:x}) ===")
     out = subprocess.check_output(
         [objdump_bin, "-d", f"--start-address=0x{start:x}", f"--stop-address=0x{stop:x}", so_path],
@@ -36,18 +36,17 @@ def main():
         sys.exit(1)
 
     if "--find-compiler" in sys.argv[3:]:
-        lines = dump_range(objdump_bin, so_path, "luau_load_bypass_0x02306dc4", 0x02306dc4, 0x02306e94, 80)
-        # Follow any bl target inside 0x02306dc4..0x02306e94 that is not stack_chk/mem/free
+        lines = dump_range(objdump_bin, so_path, "worker_0x030dc03c", 0x030dc03c, 0x030dc400, 140)
         bls = []
         for ln in lines:
             m = re.search(r'\bbl\s+0x([0-9a-f]+)', ln)
             if m:
                 t = int(m.group(1), 16)
-                if t not in (0x1b83df8, 0x62a40d0, 0x20ccfb4, 0x1bb6734, 0x29fcf1c) and t not in bls:
+                if t not in (0x2306618, 0x2227570, 0x62a40d0) and t not in bls:
                     bls.append(t)
-        print("Call targets in 0x02306dc4:", [hex(x) for x in bls])
+        print("Callees of 0x030dc03c:", [hex(x) for x in bls])
         for t in bls[:3]:
-            dump_range(objdump_bin, so_path, f"target_0x{t:x}", t, t + 0x280, 120)
+            dump_range(objdump_bin, so_path, f"callee_0x{t:x}", t, t + 0x380, 140)
 
 if __name__ == "__main__":
     main()
