@@ -1436,9 +1436,15 @@ int unc_isexecutorclosure(void* L) {
     const bool is_c = (*reinterpret_cast<const std::uint8_t*>(cl_addr + config::kClosureIsCOffset) != 0u);
     bool is_exec = false;
     if (is_c) {
-        const auto fn_addr = *reinterpret_cast<const std::uintptr_t*>(cl_addr + config::kCClosureFuncOffset);
-        const auto self_mod = stealth::find_module("libephs.so");
-        if (self_mod.found && fn_addr >= self_mod.base && fn_addr < self_mod.base + self_mod.size) {
+        const void* fn_ptr = *reinterpret_cast<const void* const*>(cl_addr + config::kCClosureFuncOffset);
+        static const void* self_fbase = []() -> const void* {
+            Dl_info self_info{};
+            return (dladdr(reinterpret_cast<const void*>(&unc_isexecutorclosure), &self_info) != 0)
+                       ? self_info.dli_fbase
+                       : nullptr;
+        }();
+        Dl_info fn_info{};
+        if (self_fbase && fn_ptr && dladdr(fn_ptr, &fn_info) != 0 && fn_info.dli_fbase == self_fbase) {
             is_exec = true;
         }
     } else {
