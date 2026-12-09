@@ -59,6 +59,7 @@ int main() {
     CHECK(config::kFnLuaGetField.is_ready() && *config::kFnLuaGetField.rva == 0x022265b8u);
     CHECK(config::kFnLuaPushBoolean.is_ready() && *config::kFnLuaPushBoolean.rva == 0x0230ef3cu);
     CHECK(config::kFnScriptContextOpenState.is_ready() && *config::kFnScriptContextOpenState.rva == 0x023035c4u);
+    CHECK(config::kLuaStateNamecallOffset == 0x30u);
     CHECK(config::kExtraSpaceOffsets.capabilities.has_value() && *config::kExtraSpaceOffsets.capabilities == 0x38u);
     CHECK(config::all_live_exec_hooks_verified());
 

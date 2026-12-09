@@ -594,6 +594,32 @@ int unc_setrawmetatable(void* L) {
     return 1;
 }
 
+int unc_getnamecallmethod(void* L) {
+    if (!L || !g_lua.valid || !stealth::is_readable_memory(L, 0x80)) {
+        g_lua.lua_pushnil(L);
+        return 1;
+    }
+    const void* ts = *reinterpret_cast<const void* const*>(
+        reinterpret_cast<std::uintptr_t>(L) + config::kLuaStateNamecallOffset);
+    if (!ts || !stealth::is_readable_memory(ts, config::kTStringDataOffset + 1)) {
+        g_lua.lua_pushnil(L);
+        return 1;
+    }
+    const auto ts_addr = reinterpret_cast<std::uintptr_t>(ts);
+    const std::uint32_t len = *reinterpret_cast<const std::uint32_t*>(ts_addr + config::kTStringLenOffset);
+    if (len == 0 || len > 4096u) {
+        g_lua.lua_pushnil(L);
+        return 1;
+    }
+    const char* data = reinterpret_cast<const char*>(ts_addr + config::kTStringDataOffset);
+    if (!stealth::is_readable_range(data, len)) {
+        g_lua.lua_pushnil(L);
+        return 1;
+    }
+    g_lua.lua_pushlstring(L, data, len);
+    return 1;
+}
+
 int unc_cloneref(void* L) {
     if (g_lua.lua_gettop(L) < 1) {
         g_lua.lua_pushnil(L);
@@ -1152,6 +1178,7 @@ void register_unc_environment(void* L) {
     register_genv_fn(L, "isreadonly", &unc_isreadonly);
     register_genv_fn(L, "getrawmetatable", &unc_getrawmetatable);
     register_genv_fn(L, "setrawmetatable", &unc_setrawmetatable);
+    register_genv_fn(L, "getnamecallmethod", &unc_getnamecallmethod);
     register_genv_fn(L, "cloneref", &unc_cloneref);
     register_genv_fn(L, "gethui", &unc_gethui);
 
@@ -1353,7 +1380,72 @@ genv.hookmetamethod = function(obj, mm, hook)
     return old
 end
 
-genv.compareinstances = function(a, b) return a == b end
+local clone_map = setmetatable({}, { __mode = "k" })
+local function unwrap_ref(x)
+    while clone_map[x] ~= nil do
+        x = clone_map[x]
+    end
+    return x
+end
+genv.cloneref = function(inst)
+    if typeof(inst) ~= "Instance" then return inst end
+    local real = unwrap_ref(inst)
+    local proxy = newproxy(true)
+    local mt = getmetatable(proxy)
+    clone_map[proxy] = real
+    mt.__index = function(_, k)
+        local v = real[k]
+        if type(v) == "function" then
+            return function(self, ...)
+                if rawequal(self, proxy) then return v(real, ...) end
+                return v(self, ...)
+            end
+        end
+        return v
+    end
+    mt.__newindex = function(_, k, v)
+        real[k] = v
+    end
+    mt.__tostring = function()
+        return tostring(real)
+    end
+    mt.__eq = function(a, b)
+        return rawequal(unwrap_ref(a), unwrap_ref(b))
+    end
+    mt.__metatable = getmetatable(real)
+    return proxy
+end
+genv.compareinstances = function(a, b)
+    return rawequal(unwrap_ref(a), unwrap_ref(b))
+end
+
+local function do_http_get(url)
+    assert(type(url) == "string", "HttpGet expects a url string")
+    local r = genv.request({ Url = url, Method = "GET" })
+    if type(r) == "table" and type(r.Body) == "string" and (r.Success or (r.StatusCode or 0) >= 200 and (r.StatusCode or 0) < 400) then
+        return r.Body
+    end
+    error("HttpGet failed (" .. tostring(type(r) == "table" and r.StatusCode or 0) .. ") for " .. url)
+end
+genv.HttpGet = function(_, url) return do_http_get(url) end
+
+pcall(function()
+    local old_nc
+    old_nc = genv.hookmetamethod(game, "__namecall", function(self, ...)
+        local m = genv.getnamecallmethod()
+        if genv.checkcaller() and rawequal(self, game) and (m == "HttpGet" or m == "HttpGetAsync") then
+            return do_http_get(...)
+        end
+        return old_nc(self, ...)
+    end)
+    local old_idx
+    old_idx = genv.hookmetamethod(game, "__index", function(self, k)
+        if genv.checkcaller() and rawequal(self, game) and (k == "HttpGet" or k == "HttpGetAsync") then
+            return genv.newcclosure(function(_, url) return do_http_get(url) end)
+        end
+        return old_idx(self, k)
+    end)
+end)
 genv.getrenderproperty = function(obj, prop) return obj[prop] end
 genv.setrenderproperty = function(obj, prop, val) obj[prop] = val end
 
