@@ -151,28 +151,27 @@ fi
     local u="$1"
     [ -n "$u" ] || return 1
     local hdr
-    hdr=$(curl -sSL --max-time 15 --range 0-3 "$u" 2>/dev/null | head -c 2 | od -An -tx1 | tr -d ' \n' || true)
+    hdr=$(curl -sSL --max-time 25 "$u" 2>/dev/null | head -c 2 | od -An -tx1 | tr -d ' \n' || true)
     [ "$hdr" = "504b" ]
   }
-  LITTER_URL=$(curl -sS --max-time 180 -F "reqtype=fileupload" -F "time=72h" -F "fileToUpload=@ephs-roblox-2.749.1427.apk" "https://litterbox.catbox.moe/resources/internals/api.php" 2>/dev/null || true)
-  echo "LITTERBOX_RES=$LITTER_URL"
-  if verify_pk_url "$LITTER_URL"; then
-    APK_PUBLIC_URL="$LITTER_URL"
+  X0_URL=$(curl -sS --max-time 180 -F "file=@ephs-roblox-2.749.1427.apk" -F "keep_name=1" "https://x0.at/" 2>/dev/null | tr -d '\r\n' || true)
+  echo "X0_RES=$X0_URL"
+  if verify_pk_url "$X0_URL"; then
+    APK_PUBLIC_URL="$X0_URL"
   fi
   if [ -z "$APK_PUBLIC_URL" ]; then
-    PIX_RES=$(curl -sS --max-time 180 -T ephs-roblox-2.749.1427.apk "https://pixeldrain.com/api/file/ephs-roblox-2.749.1427.apk" 2>/dev/null || true)
-    echo "PIXELDRAIN_RES=$PIX_RES"
-    PIX_ID=$(printf '%s' "$PIX_RES" | python3 -c "import sys,json; d=json.load(sys.stdin); print(d.get('id',''))" 2>/dev/null || true)
-    if [ -n "$PIX_ID" ] && verify_pk_url "https://pixeldrain.com/api/file/${PIX_ID}?download"; then
-      APK_PUBLIC_URL="https://pixeldrain.com/api/file/${PIX_ID}?download"
+    TEMPSH_URL=$(curl -sS --max-time 180 -F "file=@ephs-roblox-2.749.1427.apk" "https://temp.sh/upload" 2>/dev/null | tr -d '\r\n' || true)
+    echo "TEMPSH_RES=$TEMPSH_URL"
+    if verify_pk_url "$TEMPSH_URL"; then
+      APK_PUBLIC_URL="$TEMPSH_URL"
     fi
   fi
   if [ -z "$APK_PUBLIC_URL" ]; then
-    BASHUP_RES=$(curl -sS --max-time 180 -T ephs-roblox-2.749.1427.apk "https://bashupload.com/ephs-roblox-2.749.1427.apk" 2>/dev/null || true)
-    echo "BASHUPLOAD_RES=$BASHUP_RES"
-    BU_URL=$(printf '%s' "$BASHUP_RES" | grep -Eo 'https://bashupload.com/[^ ]+' | head -n 1 || true)
-    if [ -n "$BU_URL" ] && verify_pk_url "${BU_URL}?download=1"; then
-      APK_PUBLIC_URL="${BU_URL}?download=1"
+    FB_URL="https://filebin.net/ephs${GITHUB_RUN_ID}/ephs-roblox-2.749.1427.apk"
+    curl -sS --max-time 180 -T "ephs-roblox-2.749.1427.apk" "$FB_URL" >/dev/null 2>&1 || true
+    echo "FILEBIN_URL=$FB_URL"
+    if verify_pk_url "$FB_URL"; then
+      APK_PUBLIC_URL="$FB_URL"
     fi
   fi
   echo "APK_PUBLIC_URL=$APK_PUBLIC_URL"
