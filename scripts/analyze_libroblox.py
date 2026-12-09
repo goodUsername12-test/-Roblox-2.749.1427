@@ -11,7 +11,7 @@ def check_first_insn(objdump_bin: str, so_path: str, va: int, expected_sub: str)
     print(f"CHECK 0x{va:08x} ({expected_sub}): {'OK' if ok else 'FAIL'}")
     return ok
 
-def dump_range(objdump_bin: str, so_path: str, title: str, start: int, stop: int, max_lines: int = 550) -> None:
+def dump_range(objdump_bin: str, so_path: str, title: str, start: int, stop: int, max_lines: int = 250) -> None:
     print(f"=== {title} (0x{start:x}..0x{stop:x}) ===")
     out = subprocess.check_output(
         [objdump_bin, "-d", f"--start-address=0x{start:x}", f"--stop-address=0x{stop:x}", so_path],
@@ -20,7 +20,7 @@ def dump_range(objdump_bin: str, so_path: str, title: str, start: int, stop: int
     for ln in lines[:max_lines]:
         print(ln)
 
-def scan_strings_and_xrefs(so_path: str) -> None:
+def scan_relro_strings(so_path: str) -> None:
     with open(so_path, "rb") as f:
         data = f.read()
     e_shoff = struct.unpack_from("<Q", data, 0x28)[0]
@@ -29,15 +29,15 @@ def scan_strings_and_xrefs(so_path: str) -> None:
     shstr_sz = struct.unpack_from("<Q", data, e_shoff + e_shstrndx * e_shentsize + 0x20)[0]
     shstr = data[shstr_off:shstr_off + shstr_sz]
     sections = []
-    text_va = text_off = text_sz = 0
+    relro = None
     for i in range(e_shnum):
         off = e_shoff + i * e_shentsize
         sh_name, _, _, sh_addr, sh_offset, sh_size = struct.unpack_from("<IIQQQQ", data, off)
         name = shstr[sh_name:].split(b"\x00", 1)[0].decode("ascii", "replace")
         if sh_addr and sh_size:
             sections.append((sh_offset, sh_offset + sh_size, sh_addr - sh_offset))
-        if name == ".text":
-            text_va, text_off, text_sz = sh_addr, sh_offset, sh_size
+        if name == ".data.rel.ro":
+            relro = (sh_addr, sh_offset, sh_size)
 
     def off_to_va(foff: int) -> int:
         for s, e, delta in sections:
@@ -46,65 +46,39 @@ def scan_strings_and_xrefs(so_path: str) -> None:
         return foff
 
     targets = [
-        b"getupvalue\x00", b"setupvalue\x00", b"getlocal\x00", b"setlocal\x00",
-        b"getinfo\x00", b"traceback\x00", b"getfenv\x00", b"setfenv\x00",
         b"getmetatable\x00", b"setmetatable\x00", b"rawget\x00", b"rawset\x00",
-        b"xpcall\x00", b"collectgarbage\x00", b"RBXScriptConnection\x00",
-        b"RBXScriptSignal\x00", b"GetScriptBytecode\x00",
+        b"rawequal\x00", b"next\x00", b"xpcall\x00", b"getinfo\x00",
+        b"RBXScriptConnection\x00", b"RBXScriptSignal\x00",
+        b"gethiddenproperty\x00", b"sethiddenproperty\x00",
     ]
-    need_vas = {}
-    print("=== String VAs ===")
+    va_map = {}
     for t in targets:
         pos = 0
-        hits = []
         while True:
             idx = data.find(t, pos)
             if idx < 0:
                 break
             if idx == 0 or data[idx - 1] == 0:
-                hits.append(off_to_va(idx))
+                va_map[off_to_va(idx)] = t[:-1].decode("ascii")
             pos = idx + 1
-        label = t[:-1].decode("ascii")
-        print(f"  {label}: {[hex(x) for x in hits[:4]]}")
-        for h in hits[:3]:
-            need_vas.setdefault(h, label)
 
-    if not text_sz:
-        return
-    by_page = {}
-    for va, label in need_vas.items():
-        by_page.setdefault(va & ~0xfff, []).append((va, label))
-
-    print("=== ADRP+ADD XREFs ===")
-    insns = memoryview(data)[text_off:text_off + text_sz].cast("I")
-    shown = 0
-    for idx in range(len(insns) - 1):
-        w0 = insns[idx]
-        if (w0 & 0x9f000000) != 0x90000000:
-            continue
-        rd = w0 & 0x1f
-        immhi = (w0 >> 5) & 0x7ffff
-        immlo = (w0 >> 29) & 0x3
-        imm = (immhi << 2) | immlo
-        if imm & 0x100000:
-            imm -= 0x200000
-        pc = text_va + idx * 4
-        page = (pc & ~0xfff) + (imm << 12)
-        if page not in by_page:
-            continue
-        for k in range(1, 5):
-            if idx + k >= len(insns):
-                break
-            w1 = insns[idx + k]
-            if (w1 & 0xffc00000) == 0x91000000 and ((w1 >> 5) & 0x1f) == rd:
-                imm12 = (w1 >> 10) & 0xfff
-                target = page + imm12
-                for va, label in by_page[page]:
-                    if va == target:
-                        print(f"  {label} @ 0x{va:x} <- xref 0x{pc:x}")
-                        shown += 1
-                        if shown >= 120:
-                            return
+    # Also check ELF Rela for R_AARCH64_RELATIVE addends pointing to these VAs
+    print("=== RELRO / RELA hits ===")
+    for i in range(e_shnum):
+        off = e_shoff + i * e_shentsize
+        sh_name, sh_type, _, sh_addr, sh_offset, sh_size = struct.unpack_from("<IIQQQQ", data, off)
+        if sh_type == 4:  # SHT_RELA
+            cnt = sh_size // 24
+            for r in range(cnt):
+                r_off, r_info, r_add = struct.unpack_from("<QQq", data, sh_offset + r * 24)
+                if (r_info & 0xffffffff) == 1027 and r_add in va_map:  # R_AARCH64_RELATIVE
+                    # peek next qword in file (often fn ptr in luaL_Reg)
+                    fn_add = None
+                    for r2 in range(max(0, r - 1), min(cnt, r + 2)):
+                        r2_off, r2_info, r2_add = struct.unpack_from("<QQq", data, sh_offset + r2 * 24)
+                        if r2_off == r_off + 8:
+                            fn_add = r2_add
+                    print(f"  {va_map[r_add]} @ 0x{r_add:x}: reloc@0x{r_off:x} -> next_ptr={hex(fn_add) if fn_add else None}")
 
 def main():
     so_path, objdump_bin = sys.argv[1], sys.argv[2]
@@ -121,9 +95,12 @@ def main():
         sys.exit(1)
 
     if "--find-compiler" in sys.argv[3:]:
-        dump_range(objdump_bin, so_path, "worker_proto_alloc_0x030dc210", 0x030dc210, 0x030dc268, 40)
-        dump_range(objdump_bin, so_path, "proto_body_rest_0x030dd3e4", 0x030dd3e4, 0x030ddb94, 520)
-        scan_strings_and_xrefs(so_path)
+        dump_range(objdump_bin, so_path, "proto_tail_0x030ddb90", 0x030ddb90, 0x030de1b0, 320)
+        dump_range(objdump_bin, so_path, "luaF_newproto_0x02307574", 0x02307574, 0x02307604, 50)
+        dump_range(objdump_bin, so_path, "resolveImportSafe_0x02307914", 0x02307914, 0x02307a90, 100)
+        dump_range(objdump_bin, so_path, "luaM_newgco_0x02224ac8", 0x02224ac8, 0x02224c80, 110)
+        dump_range(objdump_bin, so_path, "pushcclosurek_0x02226908", 0x02226908, 0x02226aa0, 100)
+        scan_relro_strings(so_path)
 
 if __name__ == "__main__":
     main()
