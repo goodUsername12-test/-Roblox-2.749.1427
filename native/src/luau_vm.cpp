@@ -130,6 +130,7 @@ struct LuauApi {
     void* (*luaF_newLclosure)(void* L, int nelems, void* env, void* proto) = nullptr;
     void (*luaC_barrierf)(void* L, void* o, void* v) = nullptr;
     void (*lua_error)(void* L) = nullptr;
+    void (*set_proto_caps)(void* proto, std::uint64_t caps) = nullptr;
     void (*luaD_growstack)(void* L, int n) = nullptr;
     void (*read_userdata_remapping)(void* L, int typesver, void* load_strings, std::uint8_t* remap, const char* data, std::size_t* off) = nullptr;
     void (*load_proto)(void* L, void* proto, std::uint8_t ver, std::uint8_t typesver, const std::uint8_t* remap,
@@ -182,6 +183,7 @@ struct LuauApi {
         luaF_newLclosure = reinterpret_cast<decltype(luaF_newLclosure)>(at(config::kFnLuaFNewLClosure));
         luaC_barrierf = reinterpret_cast<decltype(luaC_barrierf)>(at(config::kFnLuaCBarrierF));
         lua_error = reinterpret_cast<decltype(lua_error)>(at(config::kFnLuaError));
+        set_proto_caps = reinterpret_cast<decltype(set_proto_caps)>(at(config::kFnSetProtoCaps));
         luaD_growstack = reinterpret_cast<decltype(luaD_growstack)>(at(config::kFnLuaDGrowStack));
         read_userdata_remapping = reinterpret_cast<decltype(read_userdata_remapping)>(at(config::kFnReadUserdataRemapping));
         load_proto = reinterpret_cast<decltype(load_proto)>(at(config::kFnLoadProto));
@@ -195,7 +197,7 @@ struct LuauApi {
                 lua_createtable && lua_setfield && lua_getfield &&
                 lua_settable && lua_newthread && get_extraspace && get_sec_ctx && script_ctx_open_state &&
                 luaD_rawrunprotected && luaS_newlstr && luaF_newproto && luaF_newLclosure &&
-                luaC_barrierf && lua_error && luaD_growstack && read_userdata_remapping && load_proto;
+                luaC_barrierf && lua_error && set_proto_caps && luaD_growstack && read_userdata_remapping && load_proto;
     }
 };
 
@@ -210,6 +212,13 @@ int safe_lua_pcall(void* L, int nargs, int nresults) {
     if (!L || !g_lua.valid || !g_lua.luaD_pcall || !g_lua.f_call || nargs < 0) return -1;
     if (!stealth::is_readable_memory(L, 0x80)) return -1;
     const auto L_addr = reinterpret_cast<std::uintptr_t>(L);
+    void* cur_ci = *reinterpret_cast<void**>(L_addr + 0x38);
+    if (g_lua.lua_pcall && stealth::is_readable_memory(cur_ci, 0x20)) {
+        void* ci_func = *reinterpret_cast<void**>(reinterpret_cast<std::uintptr_t>(cur_ci) + 0x08);
+        if (ci_func != nullptr) {
+            return g_lua.lua_pcall(L, nargs, nresults, 0);
+        }
+    }
     auto* stack = *reinterpret_cast<std::uint8_t**>(L_addr + 0x50);
     auto* top   = *reinterpret_cast<std::uint8_t**>(L_addr + 0x60);
     if (!stealth::is_readable_memory(stack, 16) || !stealth::is_readable_memory(top, 16) || top <= stack) {
@@ -254,6 +263,11 @@ thread_local bool g_in_executor_call = false;
 void elevate_lua_state(void* L, std::uint32_t identity, std::uint64_t caps) noexcept {
     if (!L || !g_lua.valid || !stealth::is_readable_memory(L, 0x80)) return;
     if (void* es = g_lua.get_extraspace(L)) {
+        if (config::kExtraSpaceOffsets.identity.has_value() &&
+            stealth::is_readable_memory(es, *config::kExtraSpaceOffsets.identity + sizeof(std::uint32_t))) {
+            *reinterpret_cast<std::uint32_t*>(
+                reinterpret_cast<std::uintptr_t>(es) + *config::kExtraSpaceOffsets.identity) = identity;
+        }
         if (config::kExtraSpaceOffsets.capabilities.has_value() &&
             stealth::is_readable_memory(es, *config::kExtraSpaceOffsets.capabilities + sizeof(std::uint64_t))) {
             *reinterpret_cast<std::uint64_t*>(
@@ -266,8 +280,6 @@ void elevate_lua_state(void* L, std::uint32_t identity, std::uint64_t caps) noex
                 reinterpret_cast<std::uintptr_t>(sec) + config::kSecCtxIdentityOffset) = identity;
             *reinterpret_cast<std::uint64_t*>(
                 reinterpret_cast<std::uintptr_t>(sec) + config::kSecCtxCapsOffset) = caps;
-            *reinterpret_cast<std::uintptr_t*>(
-                reinterpret_cast<std::uintptr_t>(sec) + 0x30u) = 0u;
         }
     }
 }
@@ -305,8 +317,10 @@ void restore_sec_ctx(const SecCtxSnapshot& snap) noexcept {
         reinterpret_cast<std::uintptr_t>(snap.sec) + config::kSecCtxIdentityOffset) = snap.identity;
     *reinterpret_cast<std::uint64_t*>(
         reinterpret_cast<std::uintptr_t>(snap.sec) + config::kSecCtxCapsOffset) = snap.caps;
-    *reinterpret_cast<std::uintptr_t*>(
-        reinterpret_cast<std::uintptr_t>(snap.sec) + 0x30u) = snap.slot30;
+    if (snap.slot30 != 0u) {
+        *reinterpret_cast<std::uintptr_t*>(
+            reinterpret_cast<std::uintptr_t>(snap.sec) + 0x30u) = snap.slot30;
+    }
 }
 
 void push_or_create_ephs_genv(void* L) {
@@ -469,6 +483,9 @@ struct EphsLoadCtx {
             return;
         }
         void* main_proto = ctx->protos_arr[main_id];
+        if (g_lua.set_proto_caps) {
+            g_lua.set_proto_caps(main_proto, kExecutorCapabilities);
+        }
 
         if ((*reinterpret_cast<const std::uint8_t*>(L) & 4u) != 0u) {
             g_lua.luaC_barrierf(L, L, reinterpret_cast<void*>(L_addr + 8u));
@@ -746,6 +763,14 @@ int unc_getthreadidentity(void* L) {
                 reinterpret_cast<std::uintptr_t>(sec) + config::kSecCtxIdentityOffset);
         }
     }
+    if (id == 0 && g_lua.get_extraspace && config::kExtraSpaceOffsets.identity.has_value()) {
+        if (void* es = g_lua.get_extraspace(L)) {
+            if (stealth::is_readable_memory(es, *config::kExtraSpaceOffsets.identity + sizeof(std::uint32_t))) {
+                id = *reinterpret_cast<const std::uint32_t*>(
+                    reinterpret_cast<std::uintptr_t>(es) + *config::kExtraSpaceOffsets.identity);
+            }
+        }
+    }
     g_lua.lua_pushnumber(L, static_cast<double>(id));
     return 1;
 }
@@ -896,14 +921,19 @@ int unc_gethui(void* L) {
         if (g_lua.lua_type(L, -1) == kLuaTFunction) {
             g_lua.lua_pushvalue(L, -2);
             g_lua.lua_pushstring(L, "CoreGui");
-            if (safe_lua_pcall(L, 2, 1) == 0) {
+            if (safe_lua_pcall(L, 2, 1) == 0 && g_lua.lua_type(L, -1) != kLuaTNil) {
                 g_lua.lua_remove(L, -2);
                 return 1;
             }
         }
     }
     g_lua.lua_settop(L, top);
+    g_lua.lua_getfield(L, kLuaRegistryIndex, "_EPHS_HUI");
+    if (g_lua.lua_type(L, -1) == kLuaTTable) return 1;
+    g_lua.lua_settop(L, -2);
     g_lua.lua_createtable(L, 0, 0);
+    g_lua.lua_pushvalue(L, -1);
+    g_lua.lua_setfield(L, kLuaRegistryIndex, "_EPHS_HUI");
     return 1;
 }
 
@@ -1183,10 +1213,11 @@ int unc_dofile(void* L) {
     const int base_top = g_lua.lua_gettop(L);
     std::string chunk = "@" + path;
     if (compile_and_load_into_genv(L, chunk.c_str(), content) != 0) {
-        g_lua.lua_pushnil(L);
-        return 1;
+        if (g_lua.lua_error) g_lua.lua_error(L);
+        return 0;
     }
     if (safe_lua_pcall(L, 0, -1) != 0) {
+        if (g_lua.lua_error) g_lua.lua_error(L);
         g_lua.lua_settop(L, base_top);
         return 0;
     }
@@ -1392,6 +1423,36 @@ int unc_iscclosure(void* L) {
     void* cl = get_closure_ptr(L, 1);
     const bool is_c = cl && (*reinterpret_cast<const std::uint8_t*>(reinterpret_cast<std::uintptr_t>(cl) + config::kClosureIsCOffset) != 0u);
     g_lua.lua_pushboolean(L, is_c ? 1 : 0);
+    return 1;
+}
+
+int unc_isexecutorclosure(void* L) {
+    void* cl = get_closure_ptr(L, 1);
+    if (!cl) {
+        g_lua.lua_pushboolean(L, 0);
+        return 1;
+    }
+    const auto cl_addr = reinterpret_cast<std::uintptr_t>(cl);
+    const bool is_c = (*reinterpret_cast<const std::uint8_t*>(cl_addr + config::kClosureIsCOffset) != 0u);
+    bool is_exec = false;
+    if (is_c) {
+        const auto fn_addr = *reinterpret_cast<const std::uintptr_t*>(cl_addr + config::kCClosureFuncOffset);
+        const auto self_mod = stealth::find_module("libephs.so");
+        if (self_mod.found && fn_addr >= self_mod.base && fn_addr < self_mod.base + self_mod.size) {
+            is_exec = true;
+        }
+    } else {
+        void* envt = *reinterpret_cast<void* const*>(cl_addr + config::kLClosureEnvOffset);
+        g_lua.lua_getfield(L, kLuaRegistryIndex, "_EPHS_GENV");
+        void* tv = g_lua.lua_index2addr(L, -1);
+        void* genv_ptr = (stealth::is_readable_memory(tv, 16) &&
+                          *reinterpret_cast<const int*>(reinterpret_cast<std::uintptr_t>(tv) + 0x0c) == kLuaTTable)
+                             ? *reinterpret_cast<void**>(tv)
+                             : nullptr;
+        g_lua.lua_settop(L, -2);
+        if (envt && envt == genv_ptr) is_exec = true;
+    }
+    g_lua.lua_pushboolean(L, is_exec ? 1 : 0);
     return 1;
 }
 
@@ -2057,6 +2118,7 @@ void register_unc_environment(void* L) {
     register_genv_fn(L, "__ephs_console_push", &unc_console_push);
     register_genv_fn(L, "iscclosure", &unc_iscclosure);
     register_genv_fn(L, "islclosure", &unc_islclosure);
+    register_genv_fn(L, "__ephs_isexecutorclosure", &unc_isexecutorclosure);
     register_genv_fn(L, "getclipboard", &unc_getclipboard);
     register_genv_fn(L, "queue_on_teleport", &unc_queue_on_teleport);
     register_genv_fn(L, "queueonteleport", &unc_queue_on_teleport);
@@ -2154,6 +2216,7 @@ local genv = getgenv()
 local renv = getrenv()
 local push_con = genv.__ephs_console_push
 genv.__ephs_console_push = nil
+if genv.setthreadidentity then pcall(genv.setthreadidentity, 8) end
 local set_is_game = genv.__ephs_set_is_game
 genv.__ephs_set_is_game = nil
 if set_is_game then
@@ -2205,11 +2268,13 @@ genv.islclosure = function(fn)
     local ok, s = pcall(debug.info, fn, "s")
     return ok and s ~= "[C]"
 end
+local nat_isexec = genv.__ephs_isexecutorclosure
+genv.__ephs_isexecutorclosure = nil
 genv.isexecutorclosure = function(fn)
     if type(fn) ~= "function" then return false end
     if exec_closures[fn] then return true end
-    local ok, s = pcall(debug.info, fn, "s")
-    return ok and type(s) == "string" and (s:sub(1, 1) == "@" or s == "[C]") and exec_closures[fn] == true
+    if nat_isexec and nat_isexec(fn) then return true end
+    return false
 end
 genv.checkclosure = genv.isexecutorclosure
 genv.isourclosure = genv.isexecutorclosure
@@ -2683,6 +2748,7 @@ void execute_luau_source(void* L, const std::string& name, const std::string& so
         g_lua.lua_getfield(L, -1, "spawn");
         g_lua.lua_remove(L, -2);
         if (g_lua.lua_type(L, -1) == kLuaTFunction) {
+            elevate_lua_state(L, kExecutorIdentity, kExecutorCapabilities);
             void* child_L = g_lua.lua_newthread(L);
             if (child_L) {
                 elevate_lua_state(child_L, kExecutorIdentity, kExecutorCapabilities);

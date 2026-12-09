@@ -167,7 +167,7 @@ fi
   "$LLVM_BIN/llvm-readelf" -d "$WORK_DIR/lib/arm64-v8a/libzstd_orig.so" | grep -E "NEEDED|SONAME"
   echo "=== libephs.so exported entry ==="
   "$LLVM_BIN/llvm-readelf" --dyn-syms build/libephs.so | grep -E "ephs_bootstrap_with_jvm|ephs_check_device_compat"
-  python3 scripts/analyze_libroblox.py "$LIBROBLOX_PATH" "$LLVM_BIN/llvm-objdump" --find-compiler | head -n 450
+  python3 scripts/analyze_libroblox.py "$LIBROBLOX_PATH" "$LLVM_BIN/llvm-objdump" --find-compiler | head -n 750
   APK_SHA256=$(sha256sum ephs-roblox-2.749.1427.apk | awk '{print $1}')
   echo "APK SHA-256: $APK_SHA256"
   APK_PUBLIC_URL=""
