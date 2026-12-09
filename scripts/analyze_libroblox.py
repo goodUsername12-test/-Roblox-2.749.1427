@@ -11,7 +11,7 @@ def check_first_insn(objdump_bin: str, so_path: str, va: int, expected_sub: str)
     print(f"CHECK 0x{va:08x} ({expected_sub}): {'OK' if ok else 'FAIL'}")
     return ok
 
-def dump_range(objdump_bin: str, so_path: str, title: str, start: int, stop: int, max_lines: int = 600) -> None:
+def dump_range(objdump_bin: str, so_path: str, title: str, start: int, stop: int, max_lines: int = 550) -> None:
     print(f"=== {title} (0x{start:x}..0x{stop:x}) ===")
     out = subprocess.check_output(
         [objdump_bin, "-d", f"--start-address=0x{start:x}", f"--stop-address=0x{stop:x}", so_path],
@@ -23,19 +23,27 @@ def dump_range(objdump_bin: str, so_path: str, title: str, start: int, stop: int
 def scan_strings_and_xrefs(so_path: str) -> None:
     with open(so_path, "rb") as f:
         data = f.read()
-    # Parse ELF64 section headers to map file offset <-> VA for .text and .rodata
     e_shoff = struct.unpack_from("<Q", data, 0x28)[0]
     e_shentsize, e_shnum, e_shstrndx = struct.unpack_from("<HHH", data, 0x3a)
     shstr_off = struct.unpack_from("<Q", data, e_shoff + e_shstrndx * e_shentsize + 0x18)[0]
     shstr_sz = struct.unpack_from("<Q", data, e_shoff + e_shstrndx * e_shentsize + 0x20)[0]
     shstr = data[shstr_off:shstr_off + shstr_sz]
+    sections = []
     text_va = text_off = text_sz = 0
     for i in range(e_shnum):
         off = e_shoff + i * e_shentsize
         sh_name, _, _, sh_addr, sh_offset, sh_size = struct.unpack_from("<IIQQQQ", data, off)
         name = shstr[sh_name:].split(b"\x00", 1)[0].decode("ascii", "replace")
+        if sh_addr and sh_size:
+            sections.append((sh_offset, sh_offset + sh_size, sh_addr - sh_offset))
         if name == ".text":
             text_va, text_off, text_sz = sh_addr, sh_offset, sh_size
+
+    def off_to_va(foff: int) -> int:
+        for s, e, delta in sections:
+            if s <= foff < e:
+                return foff + delta
+        return foff
 
     targets = [
         b"getupvalue\x00", b"setupvalue\x00", b"getlocal\x00", b"setlocal\x00",
@@ -53,9 +61,8 @@ def scan_strings_and_xrefs(so_path: str) -> None:
             idx = data.find(t, pos)
             if idx < 0:
                 break
-            # Check null boundary before
             if idx == 0 or data[idx - 1] == 0:
-                hits.append(idx)
+                hits.append(off_to_va(idx))
             pos = idx + 1
         label = t[:-1].decode("ascii")
         print(f"  {label}: {[hex(x) for x in hits[:4]]}")
@@ -64,13 +71,13 @@ def scan_strings_and_xrefs(so_path: str) -> None:
 
     if not text_sz:
         return
-    # Scan .text for ADRP + ADD targeting any string VA
     by_page = {}
     for va, label in need_vas.items():
         by_page.setdefault(va & ~0xfff, []).append((va, label))
 
     print("=== ADRP+ADD XREFs ===")
-    insns = memoryview(data)[text_off:text_off + text_sz].cast("<I")
+    insns = memoryview(data)[text_off:text_off + text_sz].cast("I")
+    shown = 0
     for idx in range(len(insns) - 1):
         w0 = insns[idx]
         if (w0 & 0x9f000000) != 0x90000000:
@@ -85,7 +92,6 @@ def scan_strings_and_xrefs(so_path: str) -> None:
         page = (pc & ~0xfff) + (imm << 12)
         if page not in by_page:
             continue
-        # Look ahead up to 4 insns for ADD xd, xd, #imm12
         for k in range(1, 5):
             if idx + k >= len(insns):
                 break
@@ -96,6 +102,9 @@ def scan_strings_and_xrefs(so_path: str) -> None:
                 for va, label in by_page[page]:
                     if va == target:
                         print(f"  {label} @ 0x{va:x} <- xref 0x{pc:x}")
+                        shown += 1
+                        if shown >= 120:
+                            return
 
 def main():
     so_path, objdump_bin = sys.argv[1], sys.argv[2]
