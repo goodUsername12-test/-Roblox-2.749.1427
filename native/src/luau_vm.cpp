@@ -212,13 +212,6 @@ int safe_lua_pcall(void* L, int nargs, int nresults) {
     if (!L || !g_lua.valid || !g_lua.luaD_pcall || !g_lua.f_call || nargs < 0) return -1;
     if (!stealth::is_readable_memory(L, 0x80)) return -1;
     const auto L_addr = reinterpret_cast<std::uintptr_t>(L);
-    void* cur_ci = *reinterpret_cast<void**>(L_addr + 0x38);
-    if (g_lua.lua_pcall && stealth::is_readable_memory(cur_ci, 0x20)) {
-        void* ci_func = *reinterpret_cast<void**>(reinterpret_cast<std::uintptr_t>(cur_ci) + 0x08);
-        if (ci_func != nullptr) {
-            return g_lua.lua_pcall(L, nargs, nresults, 0);
-        }
-    }
     auto* stack = *reinterpret_cast<std::uint8_t**>(L_addr + 0x50);
     auto* top   = *reinterpret_cast<std::uint8_t**>(L_addr + 0x60);
     if (!stealth::is_readable_memory(stack, 16) || !stealth::is_readable_memory(top, 16) || top <= stack) {
@@ -835,14 +828,31 @@ int unc_getrawmetatable(void* L) {
         g_lua.lua_pushnil(L);
         return 1;
     }
-    g_lua.lua_getfield(L, kLuaGlobalsIndex, "debug");
-    if (g_lua.lua_type(L, -1) != kLuaTTable) {
-        g_lua.lua_settop(L, -2);
-        g_lua.lua_pushnil(L);
-        return 1;
+    void* tv = g_lua.lua_index2addr(L, 1);
+    if (stealth::is_readable_memory(tv, 16) &&
+        *reinterpret_cast<const int*>(reinterpret_cast<std::uintptr_t>(tv) + 0x0c) == kLuaTTable) {
+        void* tbl = *reinterpret_cast<void**>(tv);
+        if (stealth::is_readable_memory(tbl, 0x30)) {
+            void* mt = *reinterpret_cast<void* const*>(reinterpret_cast<std::uintptr_t>(tbl) + 0x10);
+            if (!mt || !stealth::is_readable_memory(mt, 0x30)) {
+                g_lua.lua_pushnil(L);
+                return 1;
+            }
+            const auto L_addr = reinterpret_cast<std::uintptr_t>(L);
+            const auto stack_last = *reinterpret_cast<std::uintptr_t*>(L_addr + config::kLuaStateStackLastOffset);
+            auto top_ptr = *reinterpret_cast<std::uintptr_t*>(L_addr + config::kLuaStateTopOffset);
+            if (stack_last - top_ptr <= 16u) {
+                g_lua.luaD_growstack(L, 1);
+                top_ptr = *reinterpret_cast<std::uintptr_t*>(L_addr + config::kLuaStateTopOffset);
+            }
+            *reinterpret_cast<void**>(top_ptr) = mt;
+            *reinterpret_cast<std::uint32_t*>(top_ptr + 8u) = 0u;
+            *reinterpret_cast<std::int32_t*>(top_ptr + 12u) = kLuaTTable;
+            *reinterpret_cast<std::uintptr_t*>(L_addr + config::kLuaStateTopOffset) = top_ptr + 16u;
+            return 1;
+        }
     }
-    g_lua.lua_getfield(L, -1, "getmetatable");
-    g_lua.lua_remove(L, -2);
+    g_lua.lua_getfield(L, kLuaGlobalsIndex, "getmetatable");
     if (g_lua.lua_type(L, -1) != kLuaTFunction) {
         g_lua.lua_settop(L, -2);
         g_lua.lua_pushnil(L);
@@ -858,13 +868,26 @@ int unc_getrawmetatable(void* L) {
 
 int unc_setrawmetatable(void* L) {
     if (g_lua.lua_gettop(L) < 2) return 0;
-    g_lua.lua_getfield(L, kLuaGlobalsIndex, "debug");
-    if (g_lua.lua_type(L, -1) != kLuaTTable) {
-        g_lua.lua_settop(L, -2);
-        return 0;
+    void* tv = g_lua.lua_index2addr(L, 1);
+    void* mtv = g_lua.lua_index2addr(L, 2);
+    if (stealth::is_readable_memory(tv, 16) && stealth::is_readable_memory(mtv, 16) &&
+        *reinterpret_cast<const int*>(reinterpret_cast<std::uintptr_t>(tv) + 0x0c) == kLuaTTable) {
+        const int mtt = *reinterpret_cast<const int*>(reinterpret_cast<std::uintptr_t>(mtv) + 0x0c);
+        if (mtt == kLuaTTable || mtt == kLuaTNil) {
+            void* tbl = *reinterpret_cast<void**>(tv);
+            void* mt = (mtt == kLuaTTable) ? *reinterpret_cast<void**>(mtv) : nullptr;
+            if (stealth::is_readable_memory(tbl, 0x30)) {
+                *reinterpret_cast<void**>(reinterpret_cast<std::uintptr_t>(tbl) + 0x10) = mt;
+                *reinterpret_cast<std::uint8_t*>(reinterpret_cast<std::uintptr_t>(tbl) + 0x03) = 0u;
+                if (mt && (*reinterpret_cast<const std::uint8_t*>(tbl) & 4u) != 0u && g_lua.luaC_barrierf) {
+                    g_lua.luaC_barrierf(L, tbl, mt);
+                }
+                g_lua.lua_pushvalue(L, 1);
+                return 1;
+            }
+        }
     }
-    g_lua.lua_getfield(L, -1, "setmetatable");
-    g_lua.lua_remove(L, -2);
+    g_lua.lua_getfield(L, kLuaGlobalsIndex, "setmetatable");
     if (g_lua.lua_type(L, -1) != kLuaTFunction) {
         g_lua.lua_settop(L, -2);
         return 0;
@@ -873,7 +896,7 @@ int unc_setrawmetatable(void* L) {
     g_lua.lua_pushvalue(L, 2);
     if (safe_lua_pcall(L, 2, 1) != 0) {
         g_lua.lua_settop(L, -2);
-        g_lua.lua_pushvalue(L, 1);
+        return 0;
     }
     return 1;
 }
