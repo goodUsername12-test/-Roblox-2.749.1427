@@ -91,13 +91,9 @@ def main():
         (0x02159aa0, "stp\tx29, x30"),
         (0x02305ef8, "sub\tsp, sp"),
         (0x022247bc, "stp\tx29, x30"),
-        (0x0222487c, "sub\tsp, sp"),
-        (0x02224d84, "stp\tx29, x30"),
         (0x02224f0c, "stp\tx29, x30"),
         (0x02307574, "stp\tx29, x30"),
         (0x02307a90, "stp\tx29, x30"),
-        (0x0236a1f8, "stp\tx29, x30"),
-        (0x0237c0b8, "stp\tx29, x30"),
         (0x030dcdc4, "and\tw8, w1"),
         (0x030dced0, "sub\tsp, sp"),
     ]
@@ -108,7 +104,9 @@ def main():
         dump_range(objdump_bin, so_path, "luau_load_0x023064a4", 0x023064a4, 0x023065a0, 70)
         dump_range(objdump_bin, so_path, "luaG_errormsg_0x030d79f8", 0x030d79f8, 0x030d7aa0, 50)
         dump_range(objdump_bin, so_path, "luaM_newPage_0x030da1e4", 0x030da1e4, 0x030da2d0, 70)
-        dump_range(objdump_bin, so_path, "luaM_new_0x0222487c", 0x0222487c, 0x0222495c, 60)
+        dump_range(objdump_bin, so_path, "luaM_new_0x0222487c", 0x0222487c, 0x02224900, 35)
+        dump_range(objdump_bin, so_path, "luaC_barrierf_0x0236a1f8", 0x0236a1f8, 0x0236a260, 28)
+        dump_range(objdump_bin, so_path, "luaD_growstack_0x0237c0b8", 0x0237c0b8, 0x0237c130, 30)
 
 if __name__ == "__main__":
     main()
