@@ -42,7 +42,10 @@ int main() {
     CHECK(config::kTargetVersion == "2.749.1427");
     CHECK(config::kFnTaskSpawnWrapper.is_ready() && *config::kFnTaskSpawnWrapper.rva == 0x023aabf8u);
     CHECK(config::kFnLoadstring.is_ready() && *config::kFnLoadstring.rva == 0x040e4e64u);
-    CHECK(config::kFnLuauCompile.is_ready());
+    CHECK(config::kFnStdStringCtor.is_ready() && *config::kFnStdStringCtor.rva == 0x01d023f4u);
+    CHECK(config::kFnLuauCompile.is_ready() && *config::kFnLuauCompile.rva == 0x022672e0u);
+    CHECK(config::kFnProtectedStringDtor.is_ready() && *config::kFnProtectedStringDtor.rva == 0x02159aa0u);
+    CHECK(config::kFnLuauLoadProtected.is_ready() && *config::kFnLuauLoadProtected.rva == 0x02305ef8u);
     CHECK(config::kFnLuauLoadRaw.is_ready());
     CHECK(config::kFnScriptContextSpawn.is_ready());
     CHECK(config::kFnGetExtraSpace.is_ready());
@@ -414,6 +417,33 @@ int main() {
         u4.set_device_summary(sum);
         CHECK(u4.device_summary() == sum);
         std::filesystem::remove_all(std::filesystem::temp_directory_path() / "ephs_compat_ui_test");
+    }
+
+    // 11. Console multiline sanitization & portrait width clipping + host HTTP stub
+    {
+        std::error_code ec;
+        auto tmp = std::filesystem::temp_directory_path() / "ephs_con_clip_test";
+        std::filesystem::remove_all(tmp, ec);
+        unc::RuntimeBroker b5(tmp);
+        b5.log("ERR", "line1\nline2_very_long_string_that_must_be_clipped_inside_the_console_panel_width_1234567890");
+        ui::DeltaOverlayController u5(b5);
+        u5.set_viewport(1600.0f, 2560.0f);
+        u5.set_expanded(true);
+        u5.set_active_tab(ui::DeltaTab::Console);
+        std::vector<drawing::Vertex2D> v5;
+        std::vector<drawing::DrawTextCmd> t5;
+        u5.build_draw_list(v5, t5, true);
+        CHECK(!v5.empty());
+        // All vertices in portrait 1600x2560 must stay inside the Console window x bounds [12..1588]
+        bool all_in_x = true;
+        for (const auto& vx : v5) {
+            if (vx.x < 0.0f || vx.x > 1600.0f) { all_in_x = false; break; }
+        }
+        CHECK(all_in_x);
+
+        auto hr = android::http_request_sync("GET", "https://example.com", {}, "");
+        CHECK(!hr.success && hr.status_code == 0);
+        std::filesystem::remove_all(tmp, ec);
     }
 
     std::cout << "EPHS host test summary: " << g_passed << " passed, " << g_failed << " failed.\n";

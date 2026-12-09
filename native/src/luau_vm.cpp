@@ -89,7 +89,11 @@ using LuaCFunction = int (*)(void*);
 
 struct LuauApi {
     void (*cpp_free)(void*) = nullptr;
-    void (*luau_compile)(void* out_std_str, const char* src, std::size_t len) = nullptr;
+    void (*std_string_ctor)(void* out_std_str, const char* src, std::size_t len) = nullptr;
+    std::uintptr_t luau_compile_addr = 0;
+    void (*ps_dtor)(void* shared_str_slot) = nullptr;
+    const void* (*ps_get_str)(void* shared_str_slot) = nullptr;
+    int (*luau_load_protected)(void* L, const void* protected_str, const char* chunk, int env, int zero) = nullptr;
     int (*luau_load_raw)(void* L, const char* chunk, const char* data, std::size_t size, int env) = nullptr;
     using FnLuaPFunc = void (*)(void* L, void* ud);
     int (*lua_pcall)(void* L, int nargs, int nresults, int errfunc) = nullptr;
@@ -125,7 +129,11 @@ struct LuauApi {
             return r.is_ready() ? (base + *r.rva) : 0;
         };
         cpp_free = reinterpret_cast<decltype(cpp_free)>(at(config::kFnCppFree));
-        luau_compile = reinterpret_cast<decltype(luau_compile)>(at(config::kFnLuauCompile));
+        std_string_ctor = reinterpret_cast<decltype(std_string_ctor)>(at(config::kFnStdStringCtor));
+        luau_compile_addr = at(config::kFnLuauCompile);
+        ps_dtor = reinterpret_cast<decltype(ps_dtor)>(at(config::kFnProtectedStringDtor));
+        ps_get_str = reinterpret_cast<decltype(ps_get_str)>(at(config::kFnProtectedStringGetStr));
+        luau_load_protected = reinterpret_cast<decltype(luau_load_protected)>(at(config::kFnLuauLoadProtected));
         luau_load_raw = reinterpret_cast<decltype(luau_load_raw)>(at(config::kFnLuauLoadRaw));
         lua_pcall = reinterpret_cast<decltype(lua_pcall)>(at(config::kFnLuaPCall));
         luaD_pcall = reinterpret_cast<decltype(luaD_pcall)>(at(config::kFnLuaDPcall));
@@ -153,7 +161,8 @@ struct LuauApi {
         get_sec_ctx = reinterpret_cast<decltype(get_sec_ctx)>(at(config::kFnGetSecCtx));
         script_ctx_open_state = reinterpret_cast<decltype(script_ctx_open_state)>(at(config::kFnScriptContextOpenState));
 
-        valid = cpp_free && luau_compile && luau_load_raw && luaD_pcall && f_call &&
+        valid = cpp_free && std_string_ctor && luau_compile_addr && ps_dtor && luau_load_protected &&
+                luau_load_raw && luaD_pcall && f_call &&
                 lua_gettop && lua_settop && lua_type && lua_index2addr &&
                 lua_tolstring && lua_pushlstring && lua_pushstring &&
                 lua_pushnumber && lua_pushboolean && lua_pushnil &&
@@ -199,33 +208,40 @@ int safe_lua_pcall(void* L, int nargs, int nresults) {
     return status;
 }
 
+struct TrackedScState {
+    void* sc = nullptr;
+    void* L = nullptr;
+    bool unc_registered = false;
+    bool bootstrapped = false;
+    bool autoexec_ran = false;
+    bool is_game = false;
+    std::int64_t first_seen_ms = 0;
+};
+
 std::mutex g_vm_mu;
-std::vector<void*> g_registered_vm_states;
+std::vector<TrackedScState> g_tracked_scs;
 thread_local bool g_in_executor_call = false;
 
-std::string compile_luau_bytecode(std::string_view src) {
-    if (!g_lua.valid || src.empty()) return {};
-    alignas(16) std::array<std::uint8_t, 24> raw{};
-    g_lua.luau_compile(raw.data(), src.data(), src.size());
-
-    std::size_t len = 0;
-    const char* ptr = nullptr;
-    const bool is_long = (raw[0] & 1u) != 0;
-    if (!is_long) {
-        len = static_cast<std::size_t>(raw[0] >> 1);
-        ptr = reinterpret_cast<const char*>(raw.data() + 1);
-    } else {
-        std::memcpy(&len, raw.data() + 8, sizeof(len));
-        std::memcpy(&ptr, raw.data() + 16, sizeof(ptr));
-    }
-    std::string out;
-    if (ptr && len > 0 && len < (32u * 1024u * 1024u)) {
-        out.assign(ptr, len);
-    }
-    if (is_long && ptr) {
-        g_lua.cpp_free(const_cast<char*>(ptr));
-    }
-    return out;
+void call_rbx_compile_sret(std::uintptr_t fn_addr, void* out_ps_16, const void* in_std_str_24) noexcept {
+#if defined(__ANDROID__) && defined(__aarch64__)
+    register void* x8_reg asm("x8") = out_ps_16;
+    register const void* x0_reg asm("x0") = in_std_str_24;
+    register std::uintptr_t fn_reg asm("x16") = fn_addr;
+    asm volatile(
+        "blr %2\n"
+        : "+r"(x0_reg), "+r"(x8_reg)
+        : "r"(fn_reg)
+        : "x1", "x2", "x3", "x4", "x5", "x6", "x7",
+          "x9", "x10", "x11", "x12", "x13", "x14", "x15", "x17", "x30",
+          "v0", "v1", "v2", "v3", "v4", "v5", "v6", "v7",
+          "v16", "v17", "v18", "v19", "v20", "v21", "v22", "v23",
+          "v24", "v25", "v26", "v27", "v28", "v29", "v30", "v31",
+          "memory", "cc");
+#else
+    (void)fn_addr;
+    (void)out_ps_16;
+    (void)in_std_str_24;
+#endif
 }
 
 void elevate_lua_state(void* L, std::uint32_t identity, std::uint64_t caps) noexcept {
@@ -309,16 +325,35 @@ void push_or_create_ephs_genv(void* L) {
     g_lua.lua_setfield(L, kLuaRegistryIndex, "_EPHS_GENV");
 }
 
-int load_bytecode_into_genv(void* target_L, const char* chunk, const std::string& bc) {
-    if (!target_L || !g_lua.valid) return -1;
+int compile_and_load_into_genv(void* target_L, const char* chunk, std::string_view src) {
+    if (!target_L || !g_lua.valid || src.empty()) return -1;
+
+    alignas(16) std::array<std::uint8_t, 24> src_str{};
+    g_lua.std_string_ctor(src_str.data(), src.data(), src.size());
+
+    alignas(16) std::array<std::uint8_t, 16> ps_buf{};
+    call_rbx_compile_sret(g_lua.luau_compile_addr, ps_buf.data(), src_str.data());
+
     g_lua.lua_getfield(target_L, kLuaRegistryIndex, "_EPHS_GENV");
-    if (g_lua.lua_type(target_L, -1) == kLuaTTable) {
-        const int rc = g_lua.luau_load_raw(target_L, chunk, bc.data(), bc.size(), -1);
-        g_lua.lua_remove(target_L, -2);
-        return rc;
+    const bool has_genv = (g_lua.lua_type(target_L, -1) == kLuaTTable);
+    if (!has_genv) {
+        g_lua.lua_settop(target_L, -2);
     }
-    g_lua.lua_settop(target_L, -2);
-    return g_lua.luau_load_raw(target_L, chunk, bc.data(), bc.size(), 0);
+
+    const int rc = g_lua.luau_load_protected(target_L, ps_buf.data(), chunk, has_genv ? -1 : 0, 0);
+
+    g_lua.ps_dtor(ps_buf.data() + 8);
+    g_lua.ps_dtor(ps_buf.data());
+    if ((src_str[0] & 1u) != 0u) {
+        void* heap_ptr = nullptr;
+        std::memcpy(&heap_ptr, src_str.data() + 16, sizeof(heap_ptr));
+        if (heap_ptr) g_lua.cpp_free(heap_ptr);
+    }
+
+    if (has_genv) {
+        g_lua.lua_remove(target_L, -2);
+    }
+    return rc;
 }
 
 std::string read_lua_str(void* L, int idx) {
@@ -477,14 +512,7 @@ int unc_loadstring(void* L) {
         g_lua.lua_pushstring(L, "empty source");
         return 2;
     }
-    std::string bc = compile_luau_bytecode(src);
-    if (!unc::is_plausible_luau_bytecode(bc)) {
-        g_lua.lua_pushnil(L);
-        std::string err = bc.size() > 1 ? bc.substr(1) : "compile error";
-        g_lua.lua_pushlstring(L, err.data(), err.size());
-        return 2;
-    }
-    if (load_bytecode_into_genv(L, chunk.c_str(), bc) != 0) {
+    if (compile_and_load_into_genv(L, chunk.c_str(), src) != 0) {
         g_lua.lua_pushnil(L);
         g_lua.lua_insert(L, -2);
         return 2;
@@ -668,14 +696,8 @@ int unc_loadfile(void* L) {
         g_lua.lua_pushlstring(L, err.data(), err.size());
         return 2;
     }
-    std::string bc = compile_luau_bytecode(content);
-    if (!unc::is_plausible_luau_bytecode(bc)) {
-        g_lua.lua_pushnil(L);
-        g_lua.lua_pushstring(L, "compile error");
-        return 2;
-    }
     std::string chunk = "@" + path;
-    if (load_bytecode_into_genv(L, chunk.c_str(), bc) != 0) {
+    if (compile_and_load_into_genv(L, chunk.c_str(), content) != 0) {
         g_lua.lua_pushnil(L);
         g_lua.lua_insert(L, -2);
         return 2;
@@ -768,6 +790,90 @@ int unc_getfpscap(void* L) {
     return 1;
 }
 
+int unc_set_is_game(void* L) {
+    const bool is_g = read_lua_bool(L, 1);
+    g_lua.lua_pushboolean(L, is_g ? 1 : 0);
+    g_lua.lua_setfield(L, kLuaRegistryIndex, "_EPHS_IS_GAME");
+    return 0;
+}
+
+int unc_http_request(void* L) {
+    if (!L || !g_lua.valid || g_lua.lua_type(L, 1) != kLuaTTable) {
+        g_lua.lua_createtable(L, 0, 4);
+        g_lua.lua_pushboolean(L, 0); g_lua.lua_setfield(L, -2, "Success");
+        g_lua.lua_pushnumber(L, 0.0); g_lua.lua_setfield(L, -2, "StatusCode");
+        g_lua.lua_pushstring(L, ""); g_lua.lua_setfield(L, -2, "Body");
+        g_lua.lua_createtable(L, 0, 0); g_lua.lua_setfield(L, -2, "Headers");
+        return 1;
+    }
+    g_lua.lua_getfield(L, 1, "Url");
+    std::string url = read_lua_str(L, -1);
+    g_lua.lua_settop(L, -2);
+    if (url.empty()) {
+        g_lua.lua_getfield(L, 1, "url");
+        url = read_lua_str(L, -1);
+        g_lua.lua_settop(L, -2);
+    }
+
+    g_lua.lua_getfield(L, 1, "Method");
+    std::string method = read_lua_str(L, -1);
+    g_lua.lua_settop(L, -2);
+    if (method.empty()) {
+        g_lua.lua_getfield(L, 1, "method");
+        method = read_lua_str(L, -1);
+        g_lua.lua_settop(L, -2);
+    }
+    if (method.empty()) method = "GET";
+
+    g_lua.lua_getfield(L, 1, "Body");
+    std::string body = read_lua_str(L, -1);
+    g_lua.lua_settop(L, -2);
+    if (body.empty()) {
+        g_lua.lua_getfield(L, 1, "body");
+        body = read_lua_str(L, -1);
+        g_lua.lua_settop(L, -2);
+    }
+
+    std::vector<std::pair<std::string, std::string>> headers;
+    g_lua.lua_getfield(L, 1, "Headers");
+    if (g_lua.lua_type(L, -1) != kLuaTTable) {
+        g_lua.lua_settop(L, -2);
+        g_lua.lua_getfield(L, 1, "headers");
+    }
+    if (g_lua.lua_type(L, -1) == kLuaTTable) {
+        static constexpr const char* kCommonHdrs[] = {
+            "User-Agent", "Content-Type", "Accept", "Authorization", "Cookie",
+            "Referer", "Origin", "X-Requested-With"
+        };
+        for (const char* hk : kCommonHdrs) {
+            g_lua.lua_getfield(L, -1, hk);
+            if (g_lua.lua_type(L, -1) == kLuaTString) {
+                headers.emplace_back(hk, read_lua_str(L, -1));
+            }
+            g_lua.lua_settop(L, -2);
+        }
+    }
+    g_lua.lua_settop(L, -2);
+
+    const auto resp = android::http_request_sync(method, url, headers, body);
+    g_lua.lua_createtable(L, 0, 5);
+    g_lua.lua_pushboolean(L, resp.success ? 1 : 0);
+    g_lua.lua_setfield(L, -2, "Success");
+    g_lua.lua_pushnumber(L, static_cast<double>(resp.status_code));
+    g_lua.lua_setfield(L, -2, "StatusCode");
+    g_lua.lua_pushlstring(L, resp.status_message.data(), resp.status_message.size());
+    g_lua.lua_setfield(L, -2, "StatusMessage");
+    g_lua.lua_pushlstring(L, resp.body.data(), resp.body.size());
+    g_lua.lua_setfield(L, -2, "Body");
+    g_lua.lua_createtable(L, 0, static_cast<int>(resp.headers.size()));
+    for (const auto& kv : resp.headers) {
+        g_lua.lua_pushlstring(L, kv.second.data(), kv.second.size());
+        g_lua.lua_setfield(L, -2, kv.first.c_str());
+    }
+    g_lua.lua_setfield(L, -2, "Headers");
+    return 1;
+}
+
 int unc_console_push(void* L) {
     if (!g_broker) return 0;
     std::string lvl = read_lua_str(L, 1);
@@ -813,14 +919,9 @@ int unc_dofile(void* L) {
         g_lua.lua_pushlstring(L, err.data(), err.size());
         return 2;
     }
-    std::string bc = compile_luau_bytecode(content);
-    if (!unc::is_plausible_luau_bytecode(bc)) {
-        g_lua.lua_pushnil(L);
-        return 1;
-    }
     const int base_top = g_lua.lua_gettop(L);
     std::string chunk = "@" + path;
-    if (load_bytecode_into_genv(L, chunk.c_str(), bc) != 0) {
+    if (compile_and_load_into_genv(L, chunk.c_str(), content) != 0) {
         g_lua.lua_pushnil(L);
         return 1;
     }
@@ -1067,6 +1168,11 @@ void register_unc_environment(void* L) {
 
     register_genv_fn(L, "base64_encode", &unc_b64_encode);
     register_genv_fn(L, "base64_decode", &unc_b64_decode);
+    register_genv_fn(L, "base64encode", &unc_b64_encode);
+    register_genv_fn(L, "base64decode", &unc_b64_decode);
+    register_genv_fn(L, "request", &unc_http_request);
+    register_genv_fn(L, "http_request", &unc_http_request);
+    register_genv_fn(L, "__ephs_set_is_game", &unc_set_is_game);
     register_genv_fn(L, "rconsoleprint", &unc_rconsoleprint);
     register_genv_fn(L, "rconsoleinfo", &unc_rconsoleprint);
     register_genv_fn(L, "rconsolewarn", &unc_rconsolewarn);
@@ -1085,6 +1191,18 @@ void register_unc_environment(void* L) {
     register_genv_fn(L, "rconsolename", &unc_rconsoleclear);
     register_genv_fn(L, "rconsolecreate", &unc_rconsoleclear);
     register_genv_fn(L, "__ephs_console_push", &unc_console_push);
+
+    g_lua.lua_createtable(L, 0, 2);
+    g_lua.lua_pushcclosurek(L, &unc_b64_encode, "base64.encode", 0, nullptr);
+    g_lua.lua_setfield(L, -2, "encode");
+    g_lua.lua_pushcclosurek(L, &unc_b64_decode, "base64.decode", 0, nullptr);
+    g_lua.lua_setfield(L, -2, "decode");
+    set_genv_field(L, "base64");
+
+    g_lua.lua_createtable(L, 0, 1);
+    g_lua.lua_pushcclosurek(L, &unc_http_request, "http.request", 0, nullptr);
+    g_lua.lua_setfield(L, -2, "request");
+    set_genv_field(L, "http");
 
     // crypt table (isolated in _EPHS_GENV)
     g_lua.lua_createtable(L, 0, 6);
@@ -1151,6 +1269,12 @@ local genv = getgenv()
 local renv = getrenv()
 local push_con = genv.__ephs_console_push
 genv.__ephs_console_push = nil
+local set_is_game = genv.__ephs_set_is_game
+genv.__ephs_set_is_game = nil
+if set_is_game then
+    local ok_g, is_g = pcall(function() return game and game.PlaceId ~= 0 end)
+    pcall(set_is_game, ok_g and is_g == true)
+end
 
 local function fmt_args(...)
     local n = select("#", ...)
@@ -1283,7 +1407,17 @@ genv.fireproximityprompt = function(pp)
     end)
 end
 
+local native_req = genv.request
 genv.request = function(opts)
+    if type(opts) ~= "table" then
+        return { Success = false, StatusCode = 0, Body = "", Headers = {} }
+    end
+    if native_req then
+        local ok, r = pcall(native_req, opts)
+        if ok and type(r) == "table" and (r.StatusCode or 0) > 0 then
+            return r
+        end
+    end
     local HttpService = game:GetService("HttpService")
     local done, res = false, { Success = false, StatusCode = 0, Body = "", Headers = {} }
     local ok, req = pcall(function() return HttpService:RequestInternal(opts) end)
@@ -1352,13 +1486,6 @@ bool register_unc_protected(void* L) {
 void execute_luau_source(void* L, const std::string& name, const std::string& source) {
     if (!L || !g_lua.valid || source.empty()) return;
 
-    const std::string bytecode = compile_luau_bytecode(source);
-    if (!unc::is_plausible_luau_bytecode(bytecode)) {
-        std::string err = bytecode.size() > 1 ? bytecode.substr(1) : "Luau compile failed";
-        if (g_broker) g_broker->log("ERR", "[" + name + "] " + err);
-        return;
-    }
-
     const int saved_top = g_lua.lua_gettop(L);
     const SecCtxSnapshot saved_sec = save_sec_ctx(L);
     g_in_executor_call = true;
@@ -1373,7 +1500,7 @@ void execute_luau_source(void* L, const std::string& name, const std::string& so
             void* child_L = g_lua.lua_newthread(L);
             if (child_L) {
                 elevate_lua_state(child_L, kExecutorIdentity, kExecutorCapabilities);
-                if (load_bytecode_into_genv(child_L, chunk.c_str(), bytecode) != 0) {
+                if (compile_and_load_into_genv(child_L, chunk.c_str(), source) != 0) {
                     std::string err = read_lua_str(child_L, -1);
                     if (g_broker) g_broker->log("ERR", "[" + name + "] load: " + err);
                     g_lua.lua_settop(L, saved_top);
@@ -1390,8 +1517,8 @@ void execute_luau_source(void* L, const std::string& name, const std::string& so
         if (safe_lua_pcall(L, 1, 0) != 0) {
             std::string err = read_lua_str(L, -1);
             if (g_broker) g_broker->log("ERR", "[" + name + "] runtime: " + err);
-        } else if (g_broker) {
-            if (name != "ephs.bootstrap") g_broker->log("INFO", "Executed '" + name + "' cleanly.");
+        } else if (g_broker && name != "ephs.bootstrap") {
+            g_broker->log("INFO", "Executed '" + name + "' cleanly.");
         }
     } else {
         g_lua.lua_settop(L, saved_top);
@@ -1403,7 +1530,7 @@ void execute_luau_source(void* L, const std::string& name, const std::string& so
             return;
         }
         elevate_lua_state(child_L, kExecutorIdentity, kExecutorCapabilities);
-        if (load_bytecode_into_genv(child_L, chunk.c_str(), bytecode) != 0) {
+        if (compile_and_load_into_genv(child_L, chunk.c_str(), source) != 0) {
             std::string err = read_lua_str(child_L, -1);
             if (g_broker) g_broker->log("ERR", "[" + name + "] load: " + err);
             g_lua.lua_settop(L, saved_top);
@@ -1414,7 +1541,7 @@ void execute_luau_source(void* L, const std::string& name, const std::string& so
         if (safe_lua_pcall(child_L, 0, 0) != 0) {
             std::string err = read_lua_str(child_L, -1);
             if (g_broker) g_broker->log("ERR", "[" + name + "] runtime: " + err);
-        } else if (g_broker) {
+        } else if (g_broker && name != "ephs.bootstrap") {
             g_broker->log("INFO", "Executed '" + name + "' cleanly.");
         }
     }
@@ -2839,81 +2966,56 @@ int hooked_waiting_hybrid_step(void* job, void* stats) {
         }
     }
 
-    static std::mutex s_cache_mu;
-    static void* s_last_job = nullptr;
-    static void* s_last_sc = nullptr;
-    static void* s_last_L = nullptr;
-
     const auto job_addr = reinterpret_cast<std::uintptr_t>(job);
     if (!stealth::is_plausible_arm64_user_ptr(job_addr)) {
         return step_ret;
     }
-    void* sc = nullptr;
-    {
-        std::lock_guard<std::mutex> clk(s_cache_mu);
-        if (job == s_last_job && s_last_sc != nullptr) {
-            void* sc_cand = *reinterpret_cast<void**>(job_addr + config::kWaitingHybridJobScriptContextOffset);
-            if (sc_cand == s_last_sc) {
-                sc = sc_cand;
-            }
-        }
+    if (!stealth::is_readable_memory(
+            reinterpret_cast<const void*>(job_addr + config::kWaitingHybridJobScriptContextOffset),
+            sizeof(void*) * 2)) {
+        return step_ret;
     }
-    if (!sc) {
-        if (!stealth::is_readable_memory(
-                reinterpret_cast<const void*>(job_addr + config::kWaitingHybridJobScriptContextOffset),
-                sizeof(void*) * 2)) {
-            return step_ret;
-        }
-        void* sc_cand = *reinterpret_cast<void**>(job_addr + config::kWaitingHybridJobScriptContextOffset);
-        void* sc_ctrl = *reinterpret_cast<void**>(job_addr + config::kWaitingHybridJobScriptContextOffset + sizeof(void*));
-        if (!stealth::is_readable_memory(sc_cand, sizeof(void*)) ||
-            !stealth::is_readable_memory(sc_ctrl, sizeof(void*))) {
-            return step_ret;
-        }
-        const auto sc_addr = reinterpret_cast<std::uintptr_t>(sc_cand);
-        if (!stealth::is_readable_memory(
-                reinterpret_cast<const void*>(sc_addr + config::kScriptContextShutdownFlagOffset),
-                sizeof(std::int32_t))) {
-            return step_ret;
-        }
-        sc = sc_cand;
-        bool sc_changed = false;
-        {
-            std::lock_guard<std::mutex> clk(s_cache_mu);
-            sc_changed = (s_last_sc != sc);
-            s_last_job = job;
-            s_last_sc = sc;
-            s_last_L = nullptr;
-        }
-        if (sc_changed) {
-            g_active_engine->on_script_context_changed();
-        }
+    void* sc = *reinterpret_cast<void**>(job_addr + config::kWaitingHybridJobScriptContextOffset);
+    void* sc_ctrl = *reinterpret_cast<void**>(job_addr + config::kWaitingHybridJobScriptContextOffset + sizeof(void*));
+    if (!stealth::is_readable_memory(sc, sizeof(void*)) ||
+        !stealth::is_readable_memory(sc_ctrl, sizeof(void*))) {
+        return step_ret;
     }
-
-    const auto shutdown_flag = *reinterpret_cast<const std::int32_t*>(
-        reinterpret_cast<std::uintptr_t>(sc) + config::kScriptContextShutdownFlagOffset);
-    if (shutdown_flag < 0 || shutdown_flag >= 3) {
-        std::lock_guard<std::mutex> clk(s_cache_mu);
-        if (s_last_sc == sc) { s_last_sc = nullptr; s_last_L = nullptr; }
+    const auto sc_addr = reinterpret_cast<std::uintptr_t>(sc);
+    if (!stealth::is_readable_memory(
+            reinterpret_cast<const void*>(sc_addr + config::kScriptContextShutdownFlagOffset),
+            sizeof(std::int32_t))) {
         return step_ret;
     }
 
-    static constexpr RbxIdentityArg kGameIdentity{2u, 0u, 0u, 0u};
-    static constexpr std::array<void*, 2> kNullScriptSp{nullptr, nullptr};
-    void* L = g_lua.script_ctx_open_state(sc, &kGameIdentity, kNullScriptSp.data());
-    if (!L) return step_ret;
-
-    bool need_probe = true;
-    {
-        std::lock_guard<std::mutex> clk(s_cache_mu);
-        if (L == s_last_L) need_probe = false;
+    const auto shutdown_flag = *reinterpret_cast<const std::int32_t*>(
+        sc_addr + config::kScriptContextShutdownFlagOffset);
+    if (shutdown_flag < 0 || shutdown_flag >= 3) {
+        std::lock_guard<std::mutex> vm_lk(g_vm_mu);
+        g_tracked_scs.erase(
+            std::remove_if(g_tracked_scs.begin(), g_tracked_scs.end(),
+                           [sc](const TrackedScState& e) { return e.sc == sc; }),
+            g_tracked_scs.end());
+        return step_ret;
     }
-    if (need_probe) {
-        if (!stealth::is_readable_memory(L, 0x80)) return step_ret;
+
+    void* L = nullptr;
+    {
+        std::lock_guard<std::mutex> vm_lk(g_vm_mu);
+        for (const auto& e : g_tracked_scs) {
+            if (e.sc == sc && e.L != nullptr) {
+                L = e.L;
+                break;
+            }
+        }
+    }
+    if (!L) {
+        static constexpr RbxIdentityArg kGameIdentity{2u, 0u, 0u, 0u};
+        static constexpr std::array<void*, 2> kNullScriptSp{nullptr, nullptr};
+        L = g_lua.script_ctx_open_state(sc, &kGameIdentity, kNullScriptSp.data());
+        if (!L || !stealth::is_readable_memory(L, 0x80)) return step_ret;
         void* es = g_lua.get_extraspace(L);
         if (!stealth::is_readable_memory(es, 0x40)) return step_ret;
-        std::lock_guard<std::mutex> clk(s_cache_mu);
-        s_last_L = L;
     }
 
     g_active_engine->on_luau_thread_tick(L);
@@ -2945,10 +3047,8 @@ ExecutorEngine::ExecutorEngine(unc::RuntimeBroker& broker) : broker_(broker) {
 
 void ExecutorEngine::on_script_context_changed() noexcept {
 #ifdef __ANDROID__
-    {
-        std::lock_guard<std::mutex> vm_lk(g_vm_mu);
-        g_registered_vm_states.clear();
-    }
+    std::lock_guard<std::mutex> vm_lk(g_vm_mu);
+    g_tracked_scs.clear();
 #endif
     autoexec_ran_.store(false, std::memory_order_release);
 }
@@ -2962,37 +3062,150 @@ void ExecutorEngine::on_luau_thread_tick(void* lua_state) {
     }
 
 #ifdef __ANDROID__
-    std::lock_guard<std::mutex> vm_lk(g_vm_mu);
-    if (g_lua.valid) {
-        if (std::find(g_registered_vm_states.begin(), g_registered_vm_states.end(), lua_state) ==
-            g_registered_vm_states.end()) {
-            const bool ok = register_unc_protected(lua_state);
-            if (g_registered_vm_states.size() >= 16) {
-                g_registered_vm_states.erase(g_registered_vm_states.begin());
+    const auto now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+    bool need_unc = false;
+    bool need_bootstrap = false;
+    bool need_autoexec = false;
+    bool is_this_game = false;
+    bool any_live_game = false;
+    std::int64_t this_age_ms = 0;
+
+    {
+        std::lock_guard<std::mutex> vm_lk(g_vm_mu);
+        g_tracked_scs.erase(
+            std::remove_if(g_tracked_scs.begin(), g_tracked_scs.end(),
+                           [](const TrackedScState& e) {
+                               if (!e.sc) return false;
+                               const auto sc_addr = reinterpret_cast<std::uintptr_t>(e.sc);
+                               if (!stealth::is_readable_memory(
+                                       reinterpret_cast<const void*>(sc_addr + config::kScriptContextShutdownFlagOffset),
+                                       sizeof(std::int32_t))) {
+                                   return true;
+                               }
+                               const auto fl = *reinterpret_cast<const std::int32_t*>(
+                                   sc_addr + config::kScriptContextShutdownFlagOffset);
+                               return (fl < 0 || fl >= 3);
+                           }),
+            g_tracked_scs.end());
+
+        auto it = std::find_if(g_tracked_scs.begin(), g_tracked_scs.end(),
+                               [lua_state](const TrackedScState& e) { return e.L == lua_state; });
+        if (it == g_tracked_scs.end()) {
+            if (g_tracked_scs.size() >= 32) {
+                g_tracked_scs.erase(g_tracked_scs.begin());
             }
-            g_registered_vm_states.push_back(lua_state);
-            if (ok) {
-                broker_.log("INFO", "Registered UNC environment on active Luau VM.");
+            void* sc_ptr = nullptr;
+            if (g_lua.valid && config::kFnScriptContextFromState.is_ready() && status_.libroblox_base != 0) {
+                using FnScFromL = void* (*)(void*);
+                auto fn = reinterpret_cast<FnScFromL>(status_.libroblox_base + *config::kFnScriptContextFromState.rva);
+                sc_ptr = fn(lua_state);
+            }
+            TrackedScState entry{};
+            entry.sc = sc_ptr;
+            entry.L = lua_state;
+            entry.first_seen_ms = now_ms;
+            g_tracked_scs.push_back(entry);
+            it = g_tracked_scs.end() - 1;
+        }
+        need_unc = !it->unc_registered;
+        need_bootstrap = !it->bootstrapped;
+        need_autoexec = !it->autoexec_ran;
+        is_this_game = it->is_game;
+        this_age_ms = now_ms - it->first_seen_ms;
+        for (const auto& e : g_tracked_scs) {
+            if (e.is_game) {
+                any_live_game = true;
+                break;
             }
         }
     }
-#endif
 
-    const bool run_autoexec = !autoexec_ran_.exchange(true, std::memory_order_acq_rel);
-#ifdef __ANDROID__
-    if (run_autoexec && g_ui && g_ui->tablet_optimizer_enabled()) {
-        execute_luau_source(lua_state, "ephs.bootstrap",
-            "if game.PlaceId ~= 0 then "
-            "if not game:IsLoaded() then pcall(function() game.Loaded:Wait() end) end "
-            "task.wait(1) "
-            "pcall(function() settings().Rendering.QualityLevel = Enum.QualityLevel.Level01 end) "
-            "pcall(function() local L=game:GetService('Lighting'); L.GlobalShadows=false; L.ShadowSoftness=0; L.FogEnd=9e9; "
-            "for _,v in ipairs(L:GetChildren()) do if v:IsA('PostEffect') then v.Enabled=false end end end) "
-            "pcall(function() local T=workspace:FindFirstChildOfClass('Terrain'); if T then "
-            "T.WaterWaveSize=0; T.WaterWaveSpeed=0; T.WaterReflectance=0; T.WaterTransparency=0 end end) "
-            "end");
+    if (g_lua.valid && need_unc) {
+        const bool ok = register_unc_protected(lua_state);
+        bool probed_game = false;
+        if (ok) {
+            const int top = g_lua.lua_gettop(lua_state);
+            g_lua.lua_getfield(lua_state, kLuaRegistryIndex, "_EPHS_IS_GAME");
+            probed_game = read_lua_bool(lua_state, -1);
+            g_lua.lua_settop(lua_state, top);
+        }
+        {
+            std::lock_guard<std::mutex> vm_lk(g_vm_mu);
+            for (auto& e : g_tracked_scs) {
+                if (e.L == lua_state) {
+                    e.unc_registered = true;
+                    e.is_game = probed_game;
+                    break;
+                }
+            }
+        }
+        is_this_game = probed_game;
+        if (probed_game) any_live_game = true;
+        if (ok) {
+            broker_.log("INFO", probed_game
+                ? "Registered UNC environment on in-game Luau VM."
+                : "Registered UNC environment on app Luau VM.");
+        }
     }
-#endif
+
+    if (g_lua.valid && need_bootstrap) {
+        {
+            std::lock_guard<std::mutex> vm_lk(g_vm_mu);
+            for (auto& e : g_tracked_scs) {
+                if (e.L == lua_state) { e.bootstrapped = true; break; }
+            }
+        }
+        if (is_this_game && g_ui && g_ui->tablet_optimizer_enabled()) {
+            execute_luau_source(lua_state, "ephs.bootstrap",
+                "if game.PlaceId ~= 0 then "
+                "if not game:IsLoaded() then pcall(function() game.Loaded:Wait() end) end "
+                "task.wait(1) "
+                "pcall(function() settings().Rendering.QualityLevel = Enum.QualityLevel.Level01 end) "
+                "pcall(function() local L=game:GetService('Lighting'); L.GlobalShadows=false; L.ShadowSoftness=0; L.FogEnd=9e9; "
+                "for _,v in ipairs(L:GetChildren()) do if v:IsA('PostEffect') then v.Enabled=false end end end) "
+                "pcall(function() local T=workspace:FindFirstChildOfClass('Terrain'); if T then "
+                "T.WaterWaveSize=0; T.WaterWaveSpeed=0; T.WaterReflectance=0; T.WaterTransparency=0 end end) "
+                "end");
+        }
+    }
+
+    if (need_autoexec) {
+        std::lock_guard<std::mutex> vm_lk(g_vm_mu);
+        for (auto& e : g_tracked_scs) {
+            if (e.L == lua_state) { e.autoexec_ran = true; break; }
+        }
+        if (is_this_game && !g_ui_autoexec_disabled()) {
+            for (const auto& path : broker_.fs().list_autoexec_scripts()) {
+                std::ifstream ifs(path, std::ios::binary);
+                if (!ifs) continue;
+                std::string src((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+                if (!src.empty()) {
+                    broker_.enqueue_script(path, std::move(src), true);
+                }
+            }
+        }
+    }
+
+    if (!is_this_game && (any_live_game || this_age_ms < 1500)) {
+        return;
+    }
+
+    auto pending = broker_.drain_scripts();
+    if (pending.empty()) return;
+
+    if (!config::all_live_exec_hooks_verified()) {
+        for (const auto& scr : pending) {
+            broker_.log("WARN", "Script '" + scr.name + "' gated.");
+        }
+        return;
+    }
+
+    for (const auto& scr : pending) {
+        execute_luau_source(lua_state, scr.name, scr.source);
+    }
+#else
+    const bool run_autoexec = !autoexec_ran_.exchange(true, std::memory_order_acq_rel);
     if (run_autoexec && (!g_ui_autoexec_disabled())) {
         for (const auto& path : broker_.fs().list_autoexec_scripts()) {
             std::ifstream ifs(path, std::ios::binary);
@@ -3013,12 +3226,6 @@ void ExecutorEngine::on_luau_thread_tick(void* lua_state) {
         }
         return;
     }
-
-#ifdef __ANDROID__
-    for (const auto& scr : pending) {
-        execute_luau_source(lua_state, scr.name, scr.source);
-    }
-#else
     (void)pending;
 #endif
 }

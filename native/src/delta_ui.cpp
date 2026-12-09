@@ -778,8 +778,28 @@ void DeltaOverlayController::build_draw_list(std::vector<drawing::Vertex2D>& out
         append_stroked_rect_tris(out_verts, cx, ed_y, cw, ed_h, 1.0f * s, border);
 
         const std::string buf = script_tabs_.empty() ? "" : script_tabs_[static_cast<size_t>(active_script_idx_)].text;
-        append_bitmap_text_tris(out_verts, cx + 10.0f * s, ed_y + 10.0f * s, 1.5f * s, text_white,
-                                buf.size() > 640 ? buf.substr(0, 640) : buf);
+        const size_t max_ed_cols = static_cast<size_t>(std::max(12.0f, (cw - 20.0f * s) / (6.0f * 1.5f * s)));
+        const size_t max_ed_rows = static_cast<size_t>(std::max(1.0f, (ed_h - 20.0f * s) / (9.0f * 1.5f * s)));
+        std::string ed_clipped;
+        ed_clipped.reserve(std::min<size_t>(buf.size(), 640));
+        size_t cur_col = 0;
+        size_t cur_row = 0;
+        for (char c : buf) {
+            if (cur_row >= max_ed_rows) break;
+            if (c == '\r') continue;
+            if (c == '\n') {
+                ed_clipped.push_back('\n');
+                cur_col = 0;
+                ++cur_row;
+                continue;
+            }
+            if (c == '\t') c = ' ';
+            if (cur_col < max_ed_cols) {
+                ed_clipped.push_back(c);
+                ++cur_col;
+            }
+        }
+        append_bitmap_text_tris(out_verts, cx + 10.0f * s, ed_y + 10.0f * s, 1.5f * s, text_white, ed_clipped);
         static constexpr const char* kBtns[4] = {"Execute", "Clear", "Save", "Paste"};
         const Color4 bcols[4] = {accent_green, accent_amber, accent_cyan, border};
         const int bidxs[4] = {0, 1, 2, 4};
@@ -807,7 +827,14 @@ void DeltaOverlayController::build_draw_list(std::vector<drawing::Vertex2D>& out
             else if (ln.level == "EXEC") lc = accent_green;
             else if (ln.level == "RBX") lc = accent_cyan;
             std::string row = "[" + ln.level + "] " + ln.text;
-            if (row.size() > 74) row.resize(74);
+            for (char& c : row) {
+                if (c == '\n' || c == '\r' || c == '\t') c = ' ';
+            }
+            const size_t max_con_chars = static_cast<size_t>(std::max(16.0f, (cw - 20.0f * s) / (6.0f * 1.35f * s)));
+            if (row.size() > max_con_chars) {
+                row.resize(max_con_chars > 3 ? max_con_chars - 3 : max_con_chars);
+                if (max_con_chars > 3) row += "...";
+            }
             append_bitmap_text_tris(out_verts, cx + 10.0f * s, ly, 1.35f * s, lc, row);
             ly += row_h;
             if (ly > cy + ch - 14.0f * s) break;

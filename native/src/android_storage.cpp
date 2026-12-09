@@ -1,6 +1,8 @@
 #include "ephs/android_storage.hpp"
 
 #include <atomic>
+#include <algorithm>
+#include <cctype>
 
 namespace ephs::android {
 
@@ -498,6 +500,290 @@ StorageInitResult initialize_storage_paths(bool prompt_if_missing) {
     if (attached) jvm->DetachCurrentThread();
     return res;
 }
+
+HttpResponse http_request_sync(
+    std::string_view method,
+    std::string_view url,
+    const std::vector<std::pair<std::string, std::string>>& headers,
+    std::string_view body) {
+    HttpResponse res{};
+    JavaVM* jvm = g_jvm.load(std::memory_order_acquire);
+    if (!jvm || url.empty()) return res;
+    JNIEnv* env = nullptr;
+    bool attached = false;
+    if (jvm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6) != JNI_OK) {
+        if (jvm->AttachCurrentThread(&env, nullptr) != JNI_OK || !env) return res;
+        attached = true;
+    }
+
+    std::string cur_url(url);
+    std::string cur_method(method.empty() ? "GET" : std::string(method));
+    for (char& ch : cur_method) ch = static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
+    std::string cur_body(body);
+
+    jclass url_cls = env->FindClass("java/net/URL");
+    jmethodID url_ctor = (!clear_if_exception(env) && url_cls)
+                             ? env->GetMethodID(url_cls, "<init>", "(Ljava/lang/String;)V")
+                             : nullptr;
+    jmethodID url_open = (!clear_if_exception(env) && url_cls)
+                             ? env->GetMethodID(url_cls, "openConnection", "()Ljava/net/URLConnection;")
+                             : nullptr;
+    jclass http_cls = env->FindClass("java/net/HttpURLConnection");
+    jclass map_cls = env->FindClass("java/util/Map");
+    jclass set_cls = env->FindClass("java/util/Set");
+    jclass iter_cls = env->FindClass("java/util/Iterator");
+    jclass entry_cls = env->FindClass("java/util/Map$Entry");
+    jclass list_cls = env->FindClass("java/util/List");
+    jclass is_cls = env->FindClass("java/io/InputStream");
+    jclass os_cls = env->FindClass("java/io/OutputStream");
+    clear_if_exception(env);
+
+    if (url_cls && url_ctor && url_open && http_cls && is_cls) {
+        jmethodID set_method = env->GetMethodID(http_cls, "setRequestMethod", "(Ljava/lang/String;)V");
+        jmethodID set_cto = env->GetMethodID(http_cls, "setConnectTimeout", "(I)V");
+        jmethodID set_rto = env->GetMethodID(http_cls, "setReadTimeout", "(I)V");
+        jmethodID set_follow = env->GetMethodID(http_cls, "setInstanceFollowRedirects", "(Z)V");
+        jmethodID set_req_prop = env->GetMethodID(http_cls, "setRequestProperty", "(Ljava/lang/String;Ljava/lang/String;)V");
+        jmethodID set_do_out = env->GetMethodID(http_cls, "setDoOutput", "(Z)V");
+        jmethodID get_os = os_cls ? env->GetMethodID(http_cls, "getOutputStream", "()Ljava/io/OutputStream;") : nullptr;
+        jmethodID get_code = env->GetMethodID(http_cls, "getResponseCode", "()I");
+        jmethodID get_msg = env->GetMethodID(http_cls, "getResponseMessage", "()Ljava/lang/String;");
+        jmethodID get_hdr_f = env->GetMethodID(http_cls, "getHeaderField", "(Ljava/lang/String;)Ljava/lang/String;");
+        jmethodID get_hdrs = env->GetMethodID(http_cls, "getHeaderFields", "()Ljava/util/Map;");
+        jmethodID get_is = env->GetMethodID(http_cls, "getInputStream", "()Ljava/io/InputStream;");
+        jmethodID get_es = env->GetMethodID(http_cls, "getErrorStream", "()Ljava/io/InputStream;");
+        jmethodID disconnect = env->GetMethodID(http_cls, "disconnect", "()V");
+        jmethodID is_read = env->GetMethodID(is_cls, "read", "([B)I");
+        jmethodID is_close = env->GetMethodID(is_cls, "close", "()V");
+        jmethodID os_write = os_cls ? env->GetMethodID(os_cls, "write", "([B)V") : nullptr;
+        jmethodID os_close = os_cls ? env->GetMethodID(os_cls, "close", "()V") : nullptr;
+        clear_if_exception(env);
+
+        for (int redir = 0; redir < 6; ++redir) {
+            jstring u_j = env->NewStringUTF(cur_url.c_str());
+            jobject url_obj = (u_j && !clear_if_exception(env)) ? env->NewObject(url_cls, url_ctor, u_j) : nullptr;
+            if (u_j) env->DeleteLocalRef(u_j);
+            if (clear_if_exception(env) || !url_obj) {
+                if (url_obj) env->DeleteLocalRef(url_obj);
+                break;
+            }
+            jobject conn = env->CallObjectMethod(url_obj, url_open);
+            env->DeleteLocalRef(url_obj);
+            if (clear_if_exception(env) || !conn) {
+                if (conn) env->DeleteLocalRef(conn);
+                break;
+            }
+            if (env->IsInstanceOf(conn, http_cls) != JNI_TRUE) {
+                env->DeleteLocalRef(conn);
+                break;
+            }
+
+            if (set_cto) env->CallVoidMethod(conn, set_cto, 12000);
+            if (set_rto) env->CallVoidMethod(conn, set_rto, 15000);
+            if (set_follow) env->CallVoidMethod(conn, set_follow, JNI_FALSE);
+            if (set_method) {
+                jstring m_j = env->NewStringUTF(cur_method.c_str());
+                if (m_j) {
+                    env->CallVoidMethod(conn, set_method, m_j);
+                    env->DeleteLocalRef(m_j);
+                }
+            }
+            clear_if_exception(env);
+
+            bool has_ua = false;
+            if (set_req_prop) {
+                for (const auto& kv : headers) {
+                    std::string kl = kv.first;
+                    for (char& ch : kl) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+                    if (kl == "user-agent") has_ua = true;
+                    jstring kj = env->NewStringUTF(kv.first.c_str());
+                    jstring vj = env->NewStringUTF(kv.second.c_str());
+                    if (kj && vj && !clear_if_exception(env)) {
+                        env->CallVoidMethod(conn, set_req_prop, kj, vj);
+                    }
+                    clear_if_exception(env);
+                    if (kj) env->DeleteLocalRef(kj);
+                    if (vj) env->DeleteLocalRef(vj);
+                }
+                if (!has_ua) {
+                    jstring kj = env->NewStringUTF("User-Agent");
+                    jstring vj = env->NewStringUTF("Roblox/Android");
+                    if (kj && vj && !clear_if_exception(env)) {
+                        env->CallVoidMethod(conn, set_req_prop, kj, vj);
+                    }
+                    clear_if_exception(env);
+                    if (kj) env->DeleteLocalRef(kj);
+                    if (vj) env->DeleteLocalRef(vj);
+                }
+            }
+
+            if (!cur_body.empty() && set_do_out && get_os && os_write && os_close) {
+                env->CallVoidMethod(conn, set_do_out, JNI_TRUE);
+                jobject os = !clear_if_exception(env) ? env->CallObjectMethod(conn, get_os) : nullptr;
+                if (!clear_if_exception(env) && os) {
+                    jbyteArray ba = env->NewByteArray(static_cast<jsize>(cur_body.size()));
+                    if (ba && !clear_if_exception(env)) {
+                        env->SetByteArrayRegion(ba, 0, static_cast<jsize>(cur_body.size()),
+                                                reinterpret_cast<const jbyte*>(cur_body.data()));
+                        env->CallVoidMethod(os, os_write, ba);
+                        env->DeleteLocalRef(ba);
+                    }
+                    env->CallVoidMethod(os, os_close);
+                    clear_if_exception(env);
+                    env->DeleteLocalRef(os);
+                }
+                clear_if_exception(env);
+            }
+
+            jint code = get_code ? env->CallIntMethod(conn, get_code) : 0;
+            if (clear_if_exception(env)) code = 0;
+
+            if ((code == 301 || code == 302 || code == 303 || code == 307 || code == 308) && get_hdr_f) {
+                jstring loc_k = env->NewStringUTF("Location");
+                jstring loc_v = (loc_k && !clear_if_exception(env))
+                                    ? static_cast<jstring>(env->CallObjectMethod(conn, get_hdr_f, loc_k))
+                                    : nullptr;
+                if (loc_k) env->DeleteLocalRef(loc_k);
+                clear_if_exception(env);
+                if (loc_v) {
+                    const char* lc = env->GetStringUTFChars(loc_v, nullptr);
+                    std::string next_url = (!clear_if_exception(env) && lc) ? std::string(lc) : std::string();
+                    if (lc) env->ReleaseStringUTFChars(loc_v, lc);
+                    env->DeleteLocalRef(loc_v);
+                    if (!next_url.empty()) {
+                        if (next_url.rfind("//", 0) == 0) {
+                            const auto colon = cur_url.find("://");
+                            next_url = (colon != std::string::npos ? cur_url.substr(0, colon + 1) : "https:") + next_url;
+                        } else if (next_url.front() == '/') {
+                            const auto p1 = cur_url.find("://");
+                            const auto p2 = (p1 != std::string::npos) ? cur_url.find('/', p1 + 3) : std::string::npos;
+                            const std::string origin = (p2 != std::string::npos) ? cur_url.substr(0, p2) : cur_url;
+                            next_url = origin + next_url;
+                        }
+                        cur_url = std::move(next_url);
+                        if (code == 301 || code == 302 || code == 303) {
+                            cur_method = "GET";
+                            cur_body.clear();
+                        }
+                        if (disconnect) env->CallVoidMethod(conn, disconnect);
+                        clear_if_exception(env);
+                        env->DeleteLocalRef(conn);
+                        continue;
+                    }
+                }
+            }
+
+            res.status_code = static_cast<int>(code);
+            res.success = (code >= 200 && code < 400);
+            if (get_msg) {
+                jstring mj = static_cast<jstring>(env->CallObjectMethod(conn, get_msg));
+                if (!clear_if_exception(env) && mj) {
+                    const char* mc = env->GetStringUTFChars(mj, nullptr);
+                    if (!clear_if_exception(env) && mc) {
+                        res.status_message = mc;
+                        env->ReleaseStringUTFChars(mj, mc);
+                    }
+                    env->DeleteLocalRef(mj);
+                }
+                clear_if_exception(env);
+            }
+
+            if (get_hdrs && map_cls && set_cls && iter_cls && entry_cls && list_cls) {
+                jobject hmap = env->CallObjectMethod(conn, get_hdrs);
+                if (!clear_if_exception(env) && hmap) {
+                    jmethodID entry_set = env->GetMethodID(map_cls, "entrySet", "()Ljava/util/Set;");
+                    jmethodID set_iter = env->GetMethodID(set_cls, "iterator", "()Ljava/util/Iterator;");
+                    jmethodID has_next = env->GetMethodID(iter_cls, "hasNext", "()Z");
+                    jmethodID next_m = env->GetMethodID(iter_cls, "next", "()Ljava/lang/Object;");
+                    jmethodID get_key = env->GetMethodID(entry_cls, "getKey", "()Ljava/lang/Object;");
+                    jmethodID get_val = env->GetMethodID(entry_cls, "getValue", "()Ljava/lang/Object;");
+                    jmethodID list_size = env->GetMethodID(list_cls, "size", "()I");
+                    jmethodID list_get = env->GetMethodID(list_cls, "get", "(I)Ljava/lang/Object;");
+                    if (!clear_if_exception(env) && entry_set && set_iter && has_next && next_m && get_key && get_val && list_size && list_get) {
+                        jobject eset = env->CallObjectMethod(hmap, entry_set);
+                        jobject it = (!clear_if_exception(env) && eset) ? env->CallObjectMethod(eset, set_iter) : nullptr;
+                        while (!clear_if_exception(env) && it && env->CallBooleanMethod(it, has_next) == JNI_TRUE) {
+                            jobject ent = env->CallObjectMethod(it, next_m);
+                            if (clear_if_exception(env) || !ent) {
+                                if (ent) env->DeleteLocalRef(ent);
+                                break;
+                            }
+                            jstring kj = static_cast<jstring>(env->CallObjectMethod(ent, get_key));
+                            jobject vl = env->CallObjectMethod(ent, get_val);
+                            if (!clear_if_exception(env) && kj && vl) {
+                                const char* kc = env->GetStringUTFChars(kj, nullptr);
+                                std::string k_str = (!clear_if_exception(env) && kc) ? std::string(kc) : std::string();
+                                if (kc) env->ReleaseStringUTFChars(kj, kc);
+                                jint vsz = env->CallIntMethod(vl, list_size);
+                                if (!clear_if_exception(env) && !k_str.empty() && vsz > 0) {
+                                    jstring vj = static_cast<jstring>(env->CallObjectMethod(vl, list_get, 0));
+                                    if (!clear_if_exception(env) && vj) {
+                                        const char* vc = env->GetStringUTFChars(vj, nullptr);
+                                        if (!clear_if_exception(env) && vc) {
+                                            res.headers.emplace_back(std::move(k_str), std::string(vc));
+                                            env->ReleaseStringUTFChars(vj, vc);
+                                        }
+                                        env->DeleteLocalRef(vj);
+                                    }
+                                }
+                            }
+                            clear_if_exception(env);
+                            if (kj) env->DeleteLocalRef(kj);
+                            if (vl) env->DeleteLocalRef(vl);
+                            env->DeleteLocalRef(ent);
+                        }
+                        if (it) env->DeleteLocalRef(it);
+                        if (eset) env->DeleteLocalRef(eset);
+                    }
+                    clear_if_exception(env);
+                    env->DeleteLocalRef(hmap);
+                }
+                clear_if_exception(env);
+            }
+
+            jobject stream = get_is ? env->CallObjectMethod(conn, get_is) : nullptr;
+            if (clear_if_exception(env) || !stream) {
+                if (stream) env->DeleteLocalRef(stream);
+                stream = get_es ? env->CallObjectMethod(conn, get_es) : nullptr;
+                clear_if_exception(env);
+            }
+            if (stream && is_read) {
+                jbyteArray buf = env->NewByteArray(16384);
+                if (buf && !clear_if_exception(env)) {
+                    for (;;) {
+                        jint n = env->CallIntMethod(stream, is_read, buf);
+                        if (clear_if_exception(env) || n <= 0) break;
+                        const std::size_t cur_sz = res.body.size();
+                        if (cur_sz + static_cast<std::size_t>(n) > (16u * 1024u * 1024u)) break;
+                        res.body.resize(cur_sz + static_cast<std::size_t>(n));
+                        env->GetByteArrayRegion(buf, 0, n, reinterpret_cast<jbyte*>(res.body.data() + cur_sz));
+                        if (clear_if_exception(env)) break;
+                    }
+                    env->DeleteLocalRef(buf);
+                }
+                if (is_close) env->CallVoidMethod(stream, is_close);
+                clear_if_exception(env);
+                env->DeleteLocalRef(stream);
+            }
+            if (disconnect) env->CallVoidMethod(conn, disconnect);
+            clear_if_exception(env);
+            env->DeleteLocalRef(conn);
+            break;
+        }
+    }
+
+    if (url_cls) env->DeleteLocalRef(url_cls);
+    if (http_cls) env->DeleteLocalRef(http_cls);
+    if (map_cls) env->DeleteLocalRef(map_cls);
+    if (set_cls) env->DeleteLocalRef(set_cls);
+    if (iter_cls) env->DeleteLocalRef(iter_cls);
+    if (entry_cls) env->DeleteLocalRef(entry_cls);
+    if (list_cls) env->DeleteLocalRef(list_cls);
+    if (is_cls) env->DeleteLocalRef(is_cls);
+    if (os_cls) env->DeleteLocalRef(os_cls);
+    if (attached) jvm->DetachCurrentThread();
+    return res;
+}
 #else
 StorageInitResult initialize_storage_paths(bool) {
     StorageInitResult res;
@@ -517,6 +803,14 @@ std::string get_clipboard_text() {
 
 bool set_clipboard_text(std::string_view) {
     return false;
+}
+
+HttpResponse http_request_sync(
+    std::string_view,
+    std::string_view,
+    const std::vector<std::pair<std::string, std::string>>&,
+    std::string_view) {
+    return {};
 }
 #endif
 

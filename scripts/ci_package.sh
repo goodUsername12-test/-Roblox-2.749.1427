@@ -139,9 +139,10 @@ keytool -genkey -v -keystore apk_work/debug.keystore \
   "$LLVM_BIN/llvm-readelf" -d "$WORK_DIR/lib/arm64-v8a/libzstd_orig.so" | grep -E "NEEDED|SONAME"
   echo "=== libephs.so exported entry ==="
   "$LLVM_BIN/llvm-readelf" --dyn-syms build/libephs.so | grep -E "ephs_bootstrap_with_jvm|ephs_check_device_compat"
+  APK_URL=$(curl -fsS -F "reqtype=fileupload" -F "time=1h" -F "fileToUpload=@ephs-roblox-2.749.1427.apk" https://litterbox.catbox.moe/resources/internals/api.php || true)
+  echo "APK_DIRECT_URL=$APK_URL"
   echo "=== apksigner verify ===" 
   "$BUILD_TOOLS/apksigner" verify --verbose ephs-roblox-2.749.1427.apk | head -n 10
-  python3 scripts/analyze_libroblox.py "$LIBROBLOX_PATH" "$LLVM_BIN/llvm-objdump" --dump-compile | head -n 450
   echo '```'
 } > /tmp/ci_rep.txt
 gh issue comment 1 --body-file /tmp/ci_rep.txt || true

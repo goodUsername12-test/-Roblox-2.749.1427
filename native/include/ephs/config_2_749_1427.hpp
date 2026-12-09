@@ -30,8 +30,20 @@ struct ResolvedRva {
 inline constexpr ResolvedRva kFnCppFree{
     0x01b83df8, "CI Run #19 llvm-objdump (0x40e5058 operator delete for long std::string)", true
 };
+inline constexpr ResolvedRva kFnStdStringCtor{
+    0x01d023f4, "dumps/disasm_pcall.txt (0x40e500c std::string(const char*, size_t) ctor)", true
+};
 inline constexpr ResolvedRva kFnLuauCompile{
-    0x01d023f4, "dumps/disasm_pcall.txt (0x40e500c call from loadstring)", true
+    0x022672e0, "dumps/disasm_pcall.txt (0x40e5018) + CI Run #67 (x8=ProtectedString*, x0=std::string*)", true
+};
+inline constexpr ResolvedRva kFnProtectedStringDtor{
+    0x02159aa0, "dumps/disasm_pcall.txt (0x40e5040/48) + CI Run #67 SharedString release", true
+};
+inline constexpr ResolvedRva kFnProtectedStringGetStr{
+    0x02159b18, "CI Run #19/#67 llvm-objdump (0x2305f58 ProtectedString+8 -> std::string*)", true
+};
+inline constexpr ResolvedRva kFnLuauLoadProtected{
+    0x02305ef8, "dumps/disasm_pcall.txt (0x40e5034) + CI Run #67 (L, ProtectedString*, chunk, env, 0)", true
 };
 inline constexpr ResolvedRva kFnLuauLoadRaw{
     0x023064a4, "CI Run #19 llvm-objdump (0x230601c raw luau_load(L, chunk, data, size, env))", true
@@ -157,7 +169,10 @@ struct ExtraSpaceOffsets {
 inline constexpr ExtraSpaceOffsets kExtraSpaceOffsets{};
 
 inline bool all_live_exec_hooks_verified() noexcept {
-    return kFnLuauCompile.is_ready() &&
+    return kFnStdStringCtor.is_ready() &&
+           kFnLuauCompile.is_ready() &&
+           kFnProtectedStringDtor.is_ready() &&
+           kFnLuauLoadProtected.is_ready() &&
            kFnLuauLoadRaw.is_ready() &&
            kFnLuaPCall.is_ready() &&
            kFnLuaDPcall.is_ready() &&
