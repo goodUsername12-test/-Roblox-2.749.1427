@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-import re
 import subprocess
 import sys
 
@@ -11,7 +10,7 @@ def check_first_insn(objdump_bin: str, so_path: str, va: int, expected_sub: str)
     print(f"CHECK 0x{va:08x} ({expected_sub}): {'OK' if ok else 'FAIL'}")
     return ok
 
-def dump_range(objdump_bin: str, so_path: str, title: str, start: int, stop: int, max_lines: int = 140) -> list[str]:
+def dump_range(objdump_bin: str, so_path: str, title: str, start: int, stop: int, max_lines: int = 160) -> None:
     print(f"=== {title} (0x{start:x}..0x{stop:x}) ===")
     out = subprocess.check_output(
         [objdump_bin, "-d", f"--start-address=0x{start:x}", f"--stop-address=0x{stop:x}", so_path],
@@ -19,7 +18,6 @@ def dump_range(objdump_bin: str, so_path: str, title: str, start: int, stop: int
     lines = [ln for ln in out.splitlines() if ln.startswith(" ")]
     for ln in lines[:max_lines]:
         print(ln)
-    return lines
 
 def main():
     so_path, objdump_bin = sys.argv[1], sys.argv[2]
@@ -36,17 +34,10 @@ def main():
         sys.exit(1)
 
     if "--find-compiler" in sys.argv[3:]:
-        lines = dump_range(objdump_bin, so_path, "worker_0x030dc03c", 0x030dc03c, 0x030dc400, 140)
-        bls = []
-        for ln in lines:
-            m = re.search(r'\bbl\s+0x([0-9a-f]+)', ln)
-            if m:
-                t = int(m.group(1), 16)
-                if t not in (0x2306618, 0x2227570, 0x62a40d0) and t not in bls:
-                    bls.append(t)
-        print("Callees of 0x030dc03c:", [hex(x) for x in bls])
-        for t in bls[:3]:
-            dump_range(objdump_bin, so_path, f"callee_0x{t:x}", t, t + 0x380, 140)
+        dump_range(objdump_bin, so_path, "worker_tail_0x030dc260", 0x030dc260, 0x030dc3dc, 120)
+        dump_range(objdump_bin, so_path, "proto_body_0x030dced0", 0x030dced0, 0x030dd360, 220)
+        dump_range(objdump_bin, so_path, "udata_0x030dcdc4", 0x030dcdc4, 0x030dced0, 70)
+        dump_range(objdump_bin, so_path, "lua_set_top_cl_0x02307a90", 0x02307a90, 0x02307b40, 45)
 
 if __name__ == "__main__":
     main()
