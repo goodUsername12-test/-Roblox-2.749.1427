@@ -176,6 +176,9 @@ inline constexpr ResolvedRva kFnReadUserdataRemapping{
 inline constexpr ResolvedRva kFnLoadProto{
     0x030dced0, "CI Run #82/#83 llvm-objdump (loadProto with OP_MAP_811A70 + useratom)", true
 };
+inline constexpr ResolvedRva kFnLuaError{
+    0x030d79f8, "CI Run #86 llvm-objdump (luaG_errormsg / lua_error(L))", true
+};
 
 // .data.rel.ro vtable slot for WaitingHybridScriptsJob::step (vtable @ 0x64c59c0, slot 9 @ +0x48 = 0x64c5a08 -> 0x02426768)
 inline constexpr std::uintptr_t kVtableWaitingHybridStepSlotRva = 0x064c5a08;
@@ -233,6 +236,7 @@ inline bool all_live_exec_hooks_verified() noexcept {
            kFnLuaDGrowStack.is_ready() &&
            kFnReadUserdataRemapping.is_ready() &&
            kFnLoadProto.is_ready() &&
+           kFnLuaError.is_ready() &&
            kFnStdStringCtor.is_ready() &&
            kFnLuauCompile.is_ready() &&
            kFnProtectedStringDtor.is_ready() &&

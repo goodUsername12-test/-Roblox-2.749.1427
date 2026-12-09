@@ -129,6 +129,7 @@ struct LuauApi {
     void* (*luaF_newproto)(void* L) = nullptr;
     void* (*luaF_newLclosure)(void* L, int nelems, void* env, void* proto) = nullptr;
     void (*luaC_barrierf)(void* L, void* o, void* v) = nullptr;
+    void (*lua_error)(void* L) = nullptr;
     void (*luaD_growstack)(void* L, int n) = nullptr;
     void (*read_userdata_remapping)(void* L, int typesver, void* load_strings, std::uint8_t* remap, const char* data, std::size_t* off) = nullptr;
     void (*load_proto)(void* L, void* proto, std::uint8_t ver, std::uint8_t typesver, const std::uint8_t* remap,
@@ -180,6 +181,7 @@ struct LuauApi {
         luaF_newproto = reinterpret_cast<decltype(luaF_newproto)>(at(config::kFnLuaFNewProto));
         luaF_newLclosure = reinterpret_cast<decltype(luaF_newLclosure)>(at(config::kFnLuaFNewLClosure));
         luaC_barrierf = reinterpret_cast<decltype(luaC_barrierf)>(at(config::kFnLuaCBarrierF));
+        lua_error = reinterpret_cast<decltype(lua_error)>(at(config::kFnLuaError));
         luaD_growstack = reinterpret_cast<decltype(luaD_growstack)>(at(config::kFnLuaDGrowStack));
         read_userdata_remapping = reinterpret_cast<decltype(read_userdata_remapping)>(at(config::kFnReadUserdataRemapping));
         load_proto = reinterpret_cast<decltype(load_proto)>(at(config::kFnLoadProto));
@@ -193,7 +195,7 @@ struct LuauApi {
                 lua_createtable && lua_setfield && lua_getfield &&
                 lua_settable && lua_newthread && get_extraspace && get_sec_ctx && script_ctx_open_state &&
                 luaD_rawrunprotected && luaS_newlstr && luaF_newproto && luaF_newLclosure &&
-                luaC_barrierf && luaD_growstack && read_userdata_remapping && load_proto;
+                luaC_barrierf && lua_error && luaD_growstack && read_userdata_remapping && load_proto;
     }
 };
 
@@ -1146,6 +1148,10 @@ int unc_newcclosure_trampoline(void* L) {
     }
     if (argc > 0) g_lua.lua_insert(L, 1);
     if (safe_lua_pcall(L, argc, -1) != 0) {
+        if (g_lua.lua_error) {
+            g_lua.lua_error(L);
+            return 0;
+        }
         std::string err = read_lua_str(L, -1);
         if (g_broker) g_broker->log("ERR", "newcclosure: " + err);
         g_lua.lua_settop(L, 0);
@@ -1678,6 +1684,10 @@ int unc_hookfunction_c_trampoline(void* L) {
     }
     if (argc > 0) g_lua.lua_insert(L, 1);
     if (safe_lua_pcall(L, argc, -1) != 0) {
+        if (g_lua.lua_error) {
+            g_lua.lua_error(L);
+            return 0;
+        }
         std::string err = read_lua_str(L, -1);
         if (g_broker) g_broker->log("ERR", "hookfunction: " + err);
         g_lua.lua_settop(L, 0);
@@ -1741,6 +1751,17 @@ bool snapshot_and_push_clone(void* L, void* target_cl, HookedClosureSnapshot& sn
     *reinterpret_cast<std::int32_t*>(top_ptr + 12u) = kLuaTFunction;
     *reinterpret_cast<std::uintptr_t*>(L_addr + config::kLuaStateTopOffset) = top_ptr + 16u;
     return true;
+}
+
+int unc_clonefunction(void* L) {
+    void* cl = get_closure_ptr(L, 1);
+    if (!cl) {
+        g_lua.lua_pushnil(L);
+        return 1;
+    }
+    HookedClosureSnapshot snap{};
+    snapshot_and_push_clone(L, cl, snap);
+    return 1;
 }
 
 int unc_hookfunction(void* L) {
@@ -2038,6 +2059,7 @@ void register_unc_environment(void* L) {
     register_genv_fn(L, "getclipboard", &unc_getclipboard);
     register_genv_fn(L, "queue_on_teleport", &unc_queue_on_teleport);
     register_genv_fn(L, "queueonteleport", &unc_queue_on_teleport);
+    register_genv_fn(L, "__ephs_clonefunction", &unc_clonefunction);
     register_genv_fn(L, "hookfunction", &unc_hookfunction);
     register_genv_fn(L, "replaceclosure", &unc_hookfunction);
     register_genv_fn(L, "restorefunction", &unc_restorefunction);
@@ -2190,7 +2212,13 @@ genv.isexecutorclosure = function(fn)
 end
 genv.checkclosure = genv.isexecutorclosure
 genv.isourclosure = genv.isexecutorclosure
+local nat_clonefn = genv.__ephs_clonefunction
+genv.__ephs_clonefunction = nil
 genv.clonefunction = function(fn)
+    if type(fn) == "function" and nat_clonefn then
+        local c = nat_clonefn(fn)
+        if c then return mark_exec(c) end
+    end
     local wrapped = function(...) return fn(...) end
     return mark_exec(wrapped)
 end
@@ -2469,22 +2497,35 @@ pcall(function()
     local mt = genv.getrawmetatable(probe)
     if type(mt) == "table" and type(mt.__index) == "function" then
         local orig_sig_idx = mt.__index
-        genv.hookmetamethod(probe, "__index", function(self, key)
-            local val = orig_sig_idx(self, key)
-            if genv.checkcaller() and (key == "Connect" or key == "connect" or key == "Once") and type(val) == "function" then
-                return genv.newcclosure(function(sig, fn)
-                    local wrapper
-                    local entry_ref
-                    wrapper = function(...)
-                        if entry_ref and not entry_ref.Enabled then return end
-                        return fn(...)
-                    end
-                    local rc = val(sig, wrapper)
-                    entry_ref = track_conn(sig, fn, rc)
-                    return rc
-                end)
+        local real_connect = orig_sig_idx(probe, "Connect")
+        local real_once = orig_sig_idx(probe, "Once")
+        local wrapped_connect = (type(real_connect) == "function") and genv.newcclosure(function(sig, fn)
+            local entry_ref
+            local wrapper = function(...)
+                if entry_ref and not entry_ref.Enabled then return end
+                return fn(...)
             end
-            return val
+            local rc = real_connect(sig, wrapper)
+            entry_ref = track_conn(sig, fn, rc)
+            return rc
+        end) or nil
+        local wrapped_once = (type(real_once) == "function") and genv.newcclosure(function(sig, fn)
+            local entry_ref
+            local wrapper = function(...)
+                if entry_ref and not entry_ref.Enabled then return end
+                if entry_ref then entry_ref.Enabled = false; entry_ref.State = false end
+                return fn(...)
+            end
+            local rc = real_once(sig, wrapper)
+            entry_ref = track_conn(sig, fn, rc)
+            return rc
+        end) or nil
+        genv.hookmetamethod(probe, "__index", function(self, key)
+            if genv.checkcaller() then
+                if (key == "Connect" or key == "connect") and wrapped_connect then return wrapped_connect end
+                if key == "Once" and wrapped_once then return wrapped_once end
+            end
+            return orig_sig_idx(self, key)
         end)
     end
 end)
@@ -2498,7 +2539,7 @@ genv.firesignal = function(sig, ...)
             if c.Enabled and c.Function then task.spawn(c.Function, ...) end
         end
     end
-    pcall(function() if sig and sig.Fire then sig:Fire(...) end end)
+    pcall(function(...) if sig and sig.Fire then sig:Fire(...) end end, ...)
 end
 
 genv.getscriptbytecode = function(scr)

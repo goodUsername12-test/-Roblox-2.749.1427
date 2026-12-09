@@ -99,6 +99,23 @@ echo "Confirmed libroblox.so SHA-256 unchanged: $FINAL_ROBLOX_SHA256"
 rm -f apk_work/unsigned.apk
 python3 scripts/repack_apk.py "$SOURCE_ARCHIVE" "$WORK_DIR" apk_work/unsigned.apk
 
+# Every published build must be a real Android update: same package, a higher versionCode,
+# and the exact persistent EPHS signing certificate.
+BASE_BADGING=$("$BUILD_TOOLS/aapt2" dump badging apk_work/unsigned.apk)
+BASE_PACKAGE=$(printf '%s\n' "$BASE_BADGING" | sed -n "s/^package: name='\([^']*\)'.*/\1/p" | head -n 1)
+BASE_VERSION_CODE=$(printf '%s\n' "$BASE_BADGING" | sed -n "s/^package:.*versionCode='\([^']*\)'.*/\1/p" | head -n 1)
+if [ "$BASE_PACKAGE" != "com.roblox.client" ] || ! [[ "$BASE_VERSION_CODE" =~ ^[0-9]+$ ]]; then
+  echo "ERROR: unexpected base package/version: package=$BASE_PACKAGE versionCode=$BASE_VERSION_CODE"
+  exit 1
+fi
+EPHS_VERSION_CODE=${EPHS_VERSION_CODE:-$((BASE_VERSION_CODE + ${GITHUB_RUN_NUMBER:-1}))}
+if [ "$EPHS_VERSION_CODE" -le "$BASE_VERSION_CODE" ]; then
+  echo "ERROR: EPHS_VERSION_CODE=$EPHS_VERSION_CODE is not greater than base=$BASE_VERSION_CODE"
+  exit 1
+fi
+python3 scripts/bump_manifest_version.py apk_work/unsigned.apk "$EPHS_VERSION_CODE"
+
+
 ZIPALIGN_CHECK_ARGS=(-c 4)
 if "$BUILD_TOOLS/zipalign" --help 2>&1 | grep -q -- "-P "; then
   "$BUILD_TOOLS/zipalign" -f -P 16 4 apk_work/unsigned.apk apk_work/aligned.apk && ZIPALIGN_CHECK_ARGS=(-c -P 16 4) || \
@@ -124,6 +141,12 @@ fi
   --out ephs-roblox-2.749.1427.apk \
   apk_work/aligned.apk
 
+EXPECTED_CERT_SHA256=$(tr -d '\r\n' < scripts/ephs_debug_cert.sha256)
+CERT_SHA256=$("$BUILD_TOOLS/apksigner" verify --print-certs ephs-roblox-2.749.1427.apk 2>/dev/null | sed -n 's/.*certificate SHA-256 digest: //p' | head -n 1)
+if [ "$CERT_SHA256" != "$EXPECTED_CERT_SHA256" ]; then
+  echo "ERROR: signing certificate changed: expected=$EXPECTED_CERT_SHA256 actual=$CERT_SHA256"
+  exit 1
+fi
 "$BUILD_TOOLS/apksigner" verify --verbose ephs-roblox-2.749.1427.apk
 "$BUILD_TOOLS/zipalign" "${ZIPALIGN_CHECK_ARGS[@]}" ephs-roblox-2.749.1427.apk
 "$BUILD_TOOLS/aapt2" dump badging ephs-roblox-2.749.1427.apk | head -n 15
@@ -134,6 +157,7 @@ fi
   ls -lh build/libephs.so "$LIBZSTD_PATH" "$WORK_DIR/lib/arm64-v8a/libzstd_orig.so" ephs-roblox-2.749.1427.apk
   echo "libroblox.so SHA-256 (UNMODIFIED): $FINAL_ROBLOX_SHA256"
   "$BUILD_TOOLS/aapt2" dump badging ephs-roblox-2.749.1427.apk | head -n 8
+  echo "EPHS update contract: package=$BASE_PACKAGE base_versionCode=$BASE_VERSION_CODE published_versionCode=$EPHS_VERSION_CODE cert_sha256=$CERT_SHA256"
   unzip -lv ephs-roblox-2.749.1427.apk | grep -E "resources\.arsc|shaders.*\.pack|lib/arm64-v8a/(libroblox|libephs|libzstd).*\.so"
   echo "=== libroblox.so NEEDED (untouched) ==="
   "$LLVM_BIN/llvm-readelf" -d "$LIBROBLOX_PATH" | grep -E "NEEDED|SONAME"
@@ -154,10 +178,18 @@ fi
     hdr=$(curl -sSL --max-time 25 "$u" 2>/dev/null | head -c 2 | od -An -tx1 | tr -d ' \n' || true)
     [ "$hdr" = "504b" ]
   }
-  X0_URL=$(curl -sS --max-time 180 -F "file=@ephs-roblox-2.749.1427.apk" -F "keep_name=1" "https://x0.at/" 2>/dev/null | tr -d '\r\n' || true)
-  echo "X0_RES=$X0_URL"
-  if verify_pk_url "$X0_URL"; then
-    APK_PUBLIC_URL="$X0_URL"
+  POMF_RES=$(curl -sS --max-time 180 -F "files[]=@ephs-roblox-2.749.1427.apk" "https://pomf.lain.la/upload.php" 2>/dev/null || true)
+  echo "POMF_RES=$POMF_RES"
+  POMF_URL=$(printf '%s' "$POMF_RES" | python3 -c "import sys,json; d=json.load(sys.stdin); print(d.get('files',[{}])[0].get('url',''))" 2>/dev/null || true)
+  if verify_pk_url "$POMF_URL"; then
+    APK_PUBLIC_URL="$POMF_URL"
+  fi
+  if [ -z "$APK_PUBLIC_URL" ]; then
+    X0_URL=$(curl -sS --max-time 180 -F "file=@ephs-roblox-2.749.1427.apk" -F "keep_name=1" "https://x0.at/" 2>/dev/null | tr -d '\r\n' || true)
+    echo "X0_RES=$X0_URL"
+    if verify_pk_url "$X0_URL"; then
+      APK_PUBLIC_URL="$X0_URL"
+    fi
   fi
   if [ -z "$APK_PUBLIC_URL" ]; then
     TEMPSH_URL=$(curl -sS --max-time 180 -F "file=@ephs-roblox-2.749.1427.apk" "https://temp.sh/upload" 2>/dev/null | tr -d '\r\n' || true)
