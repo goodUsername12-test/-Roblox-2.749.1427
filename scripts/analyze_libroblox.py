@@ -11,7 +11,7 @@ def check_first_insn(objdump_bin: str, so_path: str, va: int, expected_sub: str)
     print(f"CHECK 0x{va:08x} ({expected_sub}): {'OK' if ok else 'FAIL'}")
     return ok
 
-def dump_range(objdump_bin: str, so_path: str, title: str, start: int, stop: int, max_lines: int = 80) -> None:
+def dump_range(objdump_bin: str, so_path: str, title: str, start: int, stop: int, max_lines: int = 110) -> None:
     print(f"=== {title} (0x{start:x}..0x{stop:x}) ===")
     out = subprocess.check_output(
         [objdump_bin, "-d", f"--start-address=0x{start:x}", f"--stop-address=0x{stop:x}", so_path],
@@ -50,8 +50,8 @@ def scan_xrefs(data: bytes, secs: dict, needles: list[bytes]):
                 break
             hits.append(ro_va + idx)
             pos = idx + 1
-        str_hits[nd] = hits[:3]
-        for h in hits[:3]:
+        str_hits[nd] = hits[:4]
+        for h in hits[:4]:
             targets.add(h)
     pages = {t & ~0xFFF for t in targets}
     res = {t: [] for t in targets}
@@ -79,14 +79,6 @@ def scan_xrefs(data: bytes, secs: dict, needles: list[bytes]):
                         res[val].append(pc)
     return str_hits, res
 
-def read_ro_str(data: bytes, secs: dict, va: int) -> str:
-    ro_va, ro_off, ro_sz = secs[".rodata"]
-    if ro_va <= va < ro_va + ro_sz:
-        o = ro_off + (va - ro_va)
-        end = data.find(b"\x00", o, o + 120)
-        return data[o:end].decode("utf-8", errors="replace")
-    return "<out>"
-
 def main():
     so_path, objdump_bin = sys.argv[1], sys.argv[2]
     checks = [
@@ -104,27 +96,25 @@ def main():
     if "--find-compiler" in sys.argv[3:]:
         data = open(so_path, "rb").read()
         secs = find_elf_sections(data)
-        print("0x030dc03c:", repr(read_ro_str(data, secs, 0x030dc03c)))
-        print("0x0029e276:", repr(read_ro_str(data, secs, 0x0029e276)))
         needles = [
-            b"Expected 'end'\x00",
-            b"unfinished string\x00",
-            b"Expected identifier",
-            b"bytecode version",
-            b"Bytecode version mismatch",
-            b"RSB1",
-            b"loadstring() is not available",
-            b"nSluf\x00",
-            b"getinfo\x00",
-            b"getupvalue\x00",
+            b"invalid bytecode version",
+            b"bytecode version mismatch",
+            b"unexpected end of bytecode",
+            b"unable to load",
+            b"Luau",
+            b"__len\x00",
+            b"__namecall\x00",
         ]
         shits, xrefs = scan_xrefs(data, secs, needles)
         for nd, addrs in shits.items():
             lbl = nd.decode("ascii", errors="replace").rstrip("\x00")
             print(f"STR '{lbl}': {[hex(a) for a in addrs]} -> xrefs={[ [hex(x) for x in xrefs.get(a,[])] for a in addrs ]}")
-        dump_range(objdump_bin, so_path, "loadstring_2_0x040e5980", 0x040e5980, 0x040e5b40, 65)
-        dump_range(objdump_bin, so_path, "luau_load_raw_2_0x02306680", 0x02306680, 0x02306b20, 120)
-        dump_range(objdump_bin, so_path, "luau_load_raw_3_0x02306b20", 0x02306b20, 0x02306f00, 100)
+        dump_range(objdump_bin, so_path, "luau_load_raw_tail_0x02306e90", 0x02306e90, 0x02307110, 120)
+        dump_range(objdump_bin, so_path, "luau_load_check_0x0230711c", 0x0230711c, 0x02307380, 110)
+        dump_range(objdump_bin, so_path, "bytecode_wrap_0x030dc460", 0x030dc460, 0x030dc640, 100)
+        # Also dump real luau_load around 0x2220000..0x2240000 by scanning for 0x23064a4's bl target or 0x2227c00!
+        # Let's check 0x02306600..0x02306680 and 0x02306cc0..0x02306e90!
+        dump_range(objdump_bin, so_path, "luau_load_raw_4_0x02306cc0", 0x02306cc0, 0x02306e94, 110)
 
 if __name__ == "__main__":
     main()
