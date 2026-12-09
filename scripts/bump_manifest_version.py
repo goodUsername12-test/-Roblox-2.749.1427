@@ -67,7 +67,7 @@ def patch_manifest(blob: bytearray, version: int) -> bool:
             attr_start = u16(blob, pos + 24)
             attr_size = u16(blob, pos + 26)
             attr_count = u16(blob, pos + 28)
-            attrs = pos + attr_start
+            attrs = pos + header + attr_start
             if attr_size < 20:
                 raise ValueError("invalid attribute size")
             for i in range(attr_count):
