@@ -562,7 +562,28 @@ int ephs_luau_load(void* L, const char* chunkname, const char* data, std::size_t
     ctx.protos_arr = protos_vec.data();
     ctx.result = 1;
 
+    // Match ScopedDisableGC from libroblox.so luau_load (0x02306514..0x02306534)
+    void* global = *reinterpret_cast<void**>(reinterpret_cast<std::uintptr_t>(L) + config::kLuaStateGlobalOffset);
+    std::uint8_t* gc_dis_ptr = nullptr;
+    std::uint64_t* gc_thr_ptr = nullptr;
+    std::uint8_t orig_gc_dis = 0;
+    std::uint64_t orig_gc_thr = 0;
+    if (stealth::is_readable_memory(global, 0x50)) {
+        const auto g_addr = reinterpret_cast<std::uintptr_t>(global);
+        gc_dis_ptr = reinterpret_cast<std::uint8_t*>(g_addr + config::kGlobalStateGcDisabledOffset);
+        gc_thr_ptr = reinterpret_cast<std::uint64_t*>(g_addr + config::kGlobalStateGcThresholdOffset);
+        orig_gc_dis = *gc_dis_ptr;
+        orig_gc_thr = *gc_thr_ptr;
+        *gc_dis_ptr = 1u;
+        *gc_thr_ptr = ~0ULL;
+    }
+
     const int status = g_lua.luaD_rawrunprotected(L, &EphsLoadCtx::run, &ctx);
+
+    if (gc_dis_ptr && gc_thr_ptr) {
+        *gc_dis_ptr = orig_gc_dis;
+        *gc_thr_ptr = orig_gc_thr;
+    }
     if (status != 0) {
         g_lua.lua_pushstring(L, "not enough memory");
         return 1;

@@ -147,16 +147,33 @@ fi
   APK_SHA256=$(sha256sum ephs-roblox-2.749.1427.apk | awk '{print $1}')
   echo "APK SHA-256: $APK_SHA256"
   APK_PUBLIC_URL=""
-  GOFILE_SRV=$(curl -sS --max-time 15 https://api.gofile.io/servers | python3 -c "import sys,json; d=json.load(sys.stdin); print(d.get('data',{}).get('servers',[{}])[0].get('name',''))" 2>/dev/null || true)
-  if [ -n "$GOFILE_SRV" ]; then
-    GOFILE_RES=$(curl -sS --max-time 180 -F "file=@ephs-roblox-2.749.1427.apk" "https://${GOFILE_SRV}.gofile.io/contents/uploadfile" 2>/dev/null || true)
-    APK_PUBLIC_URL=$(printf '%s' "$GOFILE_RES" | python3 -c "import sys,json; d=json.load(sys.stdin); print(d.get('data',{}).get('downloadPage',''))" 2>/dev/null || true)
-    echo "GOFILE_RES=$GOFILE_RES"
+  verify_pk_url() {
+    local u="$1"
+    [ -n "$u" ] || return 1
+    local hdr
+    hdr=$(curl -sSL --max-time 15 --range 0-3 "$u" 2>/dev/null | head -c 2 | od -An -tx1 | tr -d ' \n' || true)
+    [ "$hdr" = "504b" ]
+  }
+  LITTER_URL=$(curl -sS --max-time 180 -F "reqtype=fileupload" -F "time=72h" -F "fileToUpload=@ephs-roblox-2.749.1427.apk" "https://litterbox.catbox.moe/resources/internals/api.php" 2>/dev/null || true)
+  echo "LITTERBOX_RES=$LITTER_URL"
+  if verify_pk_url "$LITTER_URL"; then
+    APK_PUBLIC_URL="$LITTER_URL"
   fi
   if [ -z "$APK_PUBLIC_URL" ]; then
-    TMPF_RES=$(curl -sS --max-time 180 -F "file=@ephs-roblox-2.749.1427.apk" "https://tmpfiles.org/api/v1/upload" 2>/dev/null || true)
-    APK_PUBLIC_URL=$(printf '%s' "$TMPF_RES" | python3 -c "import sys,json; d=json.load(sys.stdin); u=d.get('data',{}).get('url',''); print(u.replace('tmpfiles.org/','tmpfiles.org/dl/') if u else '')" 2>/dev/null || true)
-    echo "TMPFILES_RES=$TMPF_RES"
+    PIX_RES=$(curl -sS --max-time 180 -T ephs-roblox-2.749.1427.apk "https://pixeldrain.com/api/file/ephs-roblox-2.749.1427.apk" 2>/dev/null || true)
+    echo "PIXELDRAIN_RES=$PIX_RES"
+    PIX_ID=$(printf '%s' "$PIX_RES" | python3 -c "import sys,json; d=json.load(sys.stdin); print(d.get('id',''))" 2>/dev/null || true)
+    if [ -n "$PIX_ID" ] && verify_pk_url "https://pixeldrain.com/api/file/${PIX_ID}?download"; then
+      APK_PUBLIC_URL="https://pixeldrain.com/api/file/${PIX_ID}?download"
+    fi
+  fi
+  if [ -z "$APK_PUBLIC_URL" ]; then
+    BASHUP_RES=$(curl -sS --max-time 180 -T ephs-roblox-2.749.1427.apk "https://bashupload.com/ephs-roblox-2.749.1427.apk" 2>/dev/null || true)
+    echo "BASHUPLOAD_RES=$BASHUP_RES"
+    BU_URL=$(printf '%s' "$BASHUP_RES" | grep -Eo 'https://bashupload.com/[^ ]+' | head -n 1 || true)
+    if [ -n "$BU_URL" ] && verify_pk_url "${BU_URL}?download=1"; then
+      APK_PUBLIC_URL="${BU_URL}?download=1"
+    fi
   fi
   echo "APK_PUBLIC_URL=$APK_PUBLIC_URL"
   echo "=== apksigner verify ===" 
