@@ -102,8 +102,8 @@ python3 scripts/repack_apk.py "$SOURCE_ARCHIVE" "$WORK_DIR" apk_work/unsigned.ap
 # Every published build must be a real Android update: same package, a higher versionCode,
 # and the exact persistent EPHS signing certificate.
 BASE_BADGING=$("$BUILD_TOOLS/aapt2" dump badging apk_work/unsigned.apk)
-BASE_PACKAGE=$(printf '%s\n' "$BASE_BADGING" | sed -n "s/^package: name='\([^']*\)'.*/\1/p" | head -n 1)
-BASE_VERSION_CODE=$(printf '%s\n' "$BASE_BADGING" | sed -n "s/^package:.*versionCode='\([^']*\)'.*/\1/p" | head -n 1)
+BASE_PACKAGE=$(printf '%s\n' "$BASE_BADGING" | awk -F"'" '/^package:/ {print $2; exit}')
+BASE_VERSION_CODE=$(printf '%s\n' "$BASE_BADGING" | awk -F"versionCode='" '/^package:/ {split($2,a,"\x27"); print a[1]; exit}')
 if [ "$BASE_PACKAGE" != "com.roblox.client" ] || ! [[ "$BASE_VERSION_CODE" =~ ^[0-9]+$ ]]; then
   echo "ERROR: unexpected base package/version: package=$BASE_PACKAGE versionCode=$BASE_VERSION_CODE"
   exit 1
@@ -141,11 +141,11 @@ fi
   --out ephs-roblox-2.749.1427.apk \
   apk_work/aligned.apk
 
-EXPECTED_CERT_SHA256=$(tr -d '\r\n' < scripts/ephs_debug_cert.sha256)
-CERT_SHA256=$("$BUILD_TOOLS/apksigner" verify --print-certs ephs-roblox-2.749.1427.apk 2>/dev/null | sed -n 's/.*certificate SHA-256 digest: //p' | head -n 1)
-if [ "$CERT_SHA256" != "$EXPECTED_CERT_SHA256" ]; then
+EXPECTED_CERT_SHA256=$(tr -d ':\r\n ' < scripts/ephs_debug_cert.sha256 | tr '[:upper:]' '[:lower:]')
+CERT_SHA256=$("$BUILD_TOOLS/apksigner" verify --print-certs ephs-roblox-2.749.1427.apk 2>/dev/null | awk -F': ' '/certificate SHA-256 digest:/ {gsub(/[: \r\n]/,"",$2); print tolower($2); exit}')
+if [ -z "$CERT_SHA256" ] || [ "$CERT_SHA256" != "$EXPECTED_CERT_SHA256" ]; then
   echo "ERROR: signing certificate changed: expected=$EXPECTED_CERT_SHA256 actual=$CERT_SHA256"
-  exit 1
+  false
 fi
 "$BUILD_TOOLS/apksigner" verify --verbose ephs-roblox-2.749.1427.apk
 "$BUILD_TOOLS/zipalign" "${ZIPALIGN_CHECK_ARGS[@]}" ephs-roblox-2.749.1427.apk
