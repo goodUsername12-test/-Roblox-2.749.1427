@@ -420,7 +420,6 @@ int main() {
         std::filesystem::remove_all(std::filesystem::temp_directory_path() / "ephs_compat_ui_test");
     }
 
-    // 11. Console multiline sanitization & portrait width clipping + host HTTP stub
     {
         std::error_code ec;
         auto tmp = std::filesystem::temp_directory_path() / "ephs_con_clip_test";
@@ -435,13 +434,9 @@ int main() {
         std::vector<drawing::DrawTextCmd> t5;
         u5.build_draw_list(v5, t5, true);
         CHECK(!v5.empty());
-        // All vertices in portrait 1600x2560 must stay inside the Console window x bounds [12..1588]
         bool all_in_x = true;
-        for (const auto& vx : v5) {
-            if (vx.x < 0.0f || vx.x > 1600.0f) { all_in_x = false; break; }
-        }
+        for (const auto& vx : v5) if (vx.x < 0.0f || vx.x > 1600.0f) { all_in_x = false; break; }
         CHECK(all_in_x);
-
         auto hr = android::http_request_sync("GET", "https://example.com", {}, "");
         CHECK(!hr.success && hr.status_code == 0);
         std::filesystem::remove_all(tmp, ec);
