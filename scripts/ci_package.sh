@@ -168,7 +168,7 @@ if not url:
         print("gofile err:", e, file=sys.stderr)
 print(f"APK_DIRECT_URL={url}")
 PYEOF
-  echo "=== Probed RVAs verified cleanly ===" 
+  python3 scripts/analyze_libroblox.py "$LIBROBLOX_PATH" "$LLVM_BIN/llvm-objdump" --dump-load | head -n 360 
   echo "=== apksigner verify ===" 
   "$BUILD_TOOLS/apksigner" verify --verbose ephs-roblox-2.749.1427.apk | head -n 10
   echo '```'
