@@ -142,7 +142,7 @@ fi
   apk_work/aligned.apk
 
 EXPECTED_CERT_SHA256=$(tr -d ':\r\n ' < scripts/ephs_debug_cert.sha256 | tr '[:upper:]' '[:lower:]')
-CERT_SHA256=$("$BUILD_TOOLS/apksigner" verify --print-certs ephs-roblox-2.749.1427.apk 2>/dev/null | awk -F': ' '/certificate SHA-256 digest:/ {gsub(/[: \r\n]/,"",$2); print tolower($2); exit}')
+CERT_SHA256=$("$BUILD_TOOLS/apksigner" verify --print-certs ephs-roblox-2.749.1427.apk 2>/dev/null | awk '/SHA-256 digest/ {gsub(/[: \r\n]/,"",$NF); print tolower($NF); exit}')
 if [ -z "$CERT_SHA256" ] || [ "$CERT_SHA256" != "$EXPECTED_CERT_SHA256" ]; then
   echo "ERROR: signing certificate changed: expected=$EXPECTED_CERT_SHA256 actual=$CERT_SHA256"
   false
