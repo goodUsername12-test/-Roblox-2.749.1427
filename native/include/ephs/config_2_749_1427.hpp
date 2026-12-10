@@ -180,7 +180,7 @@ inline constexpr ResolvedRva kFnLuaError{
     0x030d79f8, "CI Run #86 llvm-objdump (luaG_errormsg / lua_error(L))", true
 };
 inline constexpr ResolvedRva kFnSetProtoCaps{
-    0x040aa9b0, "UNVERIFIED: 0x040aa9b0 signature/args not yet confirmed by llvm-objdump", false
+    0x040aa9b0, "CI Run #97 llvm-objdump (recursively sets Proto+0x18 capabilities across Proto->p)", true
 };
 inline constexpr ResolvedRva kFnBindClosureCaps{
     0x02308c40, "dumps/disasm_pcall.txt 0x040e5098 (sets LClosure Proto+0x18 caps)", true
@@ -244,6 +244,7 @@ inline bool all_live_exec_hooks_verified() noexcept {
            kFnReadUserdataRemapping.is_ready() &&
            kFnLoadProto.is_ready() &&
            kFnLuaError.is_ready() &&
+           kFnSetProtoCaps.is_ready() &&
            kFnStdStringCtor.is_ready() &&
            kFnLuauCompile.is_ready() &&
            kFnProtectedStringDtor.is_ready() &&

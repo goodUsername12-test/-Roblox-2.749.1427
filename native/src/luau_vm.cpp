@@ -197,7 +197,7 @@ struct LuauApi {
                 lua_createtable && lua_setfield && lua_getfield &&
                 lua_settable && lua_newthread && get_extraspace && get_sec_ctx && script_ctx_open_state &&
                 luaD_rawrunprotected && luaS_newlstr && luaF_newproto && luaF_newLclosure &&
-                luaC_barrierf && lua_error && luaD_growstack && read_userdata_remapping && load_proto;
+                luaC_barrierf && lua_error && set_proto_caps && luaD_growstack && read_userdata_remapping && load_proto;
     }
 };
 
@@ -1204,12 +1204,16 @@ int unc_console_push(void* L) {
 int unc_newcclosure_trampoline(void* L) {
     const int argc = g_lua.lua_gettop(L);
     g_lua.lua_pushvalue(L, kLuaUpvalue1);
-    if (g_lua.lua_type(L, -1) != kLuaTFunction) {
+    const int up_tt = g_lua.lua_type(L, -1);
+    if (up_tt != kLuaTFunction) {
+        if (g_broker) g_broker->log("WARN", "newcclosure_trampoline: bad upvalue type=" + std::to_string(up_tt) + " argc=" + std::to_string(argc));
         g_lua.lua_settop(L, -2);
         return 0;
     }
     if (argc > 0) g_lua.lua_insert(L, 1);
-    if (safe_lua_pcall(L, argc, -1) != 0) {
+    const int rc = safe_lua_pcall(L, argc, -1);
+    if (rc != 0) {
+        if (g_broker) g_broker->log("WARN", "newcclosure_trampoline: pcall rc=" + std::to_string(rc) + " err=" + read_lua_str(L, -1));
         if (g_lua.lua_error) {
             g_lua.lua_error(L);
             return 0;

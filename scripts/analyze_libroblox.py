@@ -102,15 +102,12 @@ def main():
         sys.exit(1)
 
     if "--find-compiler" in sys.argv[3:]:
-        dump_range(objdump_bin, so_path, "lua_newthread_0x02303cd4", 0x02303cd4, 0x02304000, 160)
-        dump_range(objdump_bin, so_path, "get_sec_ctx_0x02313b30", 0x02313b30, 0x02313c40, 60)
-        dump_range(objdump_bin, so_path, "set_proto_caps_0x040aa9b0", 0x040aa9b0, 0x040aaa80, 60)
-        dump_range(objdump_bin, so_path, "bind_closure_caps_0x02308c40", 0x02308c40, 0x02308d10, 50)
-        dump_range(objdump_bin, so_path, "cap_from_script_0x02305970", 0x02305970, 0x02305a60, 60)
-        dump_range(objdump_bin, so_path, "luaB_pcall_0x0236ff84", 0x0236ff84, 0x02370080, 65)
-        dump_range(objdump_bin, so_path, "f_call_0x030d812c", 0x030d812c, 0x030d8180, 25)
-        dump_range(objdump_bin, so_path, "luaD_pcall_0x023077ac", 0x023077ac, 0x02307890, 55)
-        dump_range(objdump_bin, so_path, "open_state_0x023035c4", 0x023035c4, 0x02303780, 110)
+        dump_range(objdump_bin, so_path, "crash_0x030e0880", 0x030e0880, 0x030e0f50, 220)
+        dump_range(objdump_bin, so_path, "crash_callers_0x0230c180", 0x0230c180, 0x0230c560, 140)
+        dump_range(objdump_bin, so_path, "lua_insert_0x023a8fc0", 0x023a8fc0, 0x023a9080, 45)
+        dump_range(objdump_bin, so_path, "lua_pushcclosurek_0x02226908", 0x02226908, 0x02226a80, 80)
+        dump_range(objdump_bin, so_path, "lua_index2addr_0x02226e80", 0x02226e80, 0x02227040, 90)
+        dump_range(objdump_bin, so_path, "luaD_throw_0x0269e134", 0x0269e134, 0x0269e240, 60)
 
 if __name__ == "__main__":
     main()
