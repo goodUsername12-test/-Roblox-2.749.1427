@@ -213,6 +213,40 @@ int get_android_sdk_int(JNIEnv* env) {
     return sdk;
 }
 
+bool try_writable_root(const std::string& cand) {
+    if (cand.empty()) return false;
+    ephs::unc::SandboxedFileSystem probe_fs(cand);
+    if (!probe_fs.ensure_initialized()) return false;
+    if (!probe_fs.write_file(".ephs_rw_probe", "1")) return false;
+    probe_fs.delete_file(".ephs_rw_probe");
+    return true;
+}
+
+std::string read_java_file_abs_path(JNIEnv* env, jobject fobj) {
+    if (!env || !fobj) return {};
+    std::string out;
+    jclass f_cls = env->GetObjectClass(fobj);
+    jmethodID get_abs = (!clear_if_exception(env) && f_cls)
+                            ? env->GetMethodID(f_cls, "getAbsolutePath", "()Ljava/lang/String;")
+                            : nullptr;
+    if (clear_if_exception(env)) get_abs = nullptr;
+    jstring path_j = get_abs ? static_cast<jstring>(env->CallObjectMethod(fobj, get_abs)) : nullptr;
+    if (clear_if_exception(env)) {
+        if (path_j) env->DeleteLocalRef(path_j);
+        path_j = nullptr;
+    }
+    if (path_j) {
+        const char* utf = env->GetStringUTFChars(path_j, nullptr);
+        if (!clear_if_exception(env) && utf) {
+            out = std::string(utf) + "/EPHS";
+            env->ReleaseStringUTFChars(path_j, utf);
+        }
+        env->DeleteLocalRef(path_j);
+    }
+    if (f_cls) env->DeleteLocalRef(f_cls);
+    return out;
+}
+
 void ensure_thread_looper(JNIEnv* env) {
     if (!env) return;
     jclass looper_cls = env->FindClass("android/os/Looper");
@@ -600,7 +634,7 @@ StorageInitResult initialize_storage_paths(bool prompt_if_missing) {
     }
 
     jobject app = get_current_application(env);
-    if (all_files) {
+    if (all_files && try_writable_root("/sdcard/EPHS")) {
         res.has_all_files_permission = true;
         res.resolved_root_dir = "/sdcard/EPHS";
         res.status_detail = "All-files access granted (/sdcard/EPHS)";
@@ -615,43 +649,33 @@ StorageInitResult initialize_storage_paths(bool prompt_if_missing) {
             if (file_obj) env->DeleteLocalRef(file_obj);
             file_obj = nullptr;
         }
-        if (!file_obj && ctx_cls) {
-            jmethodID get_files = env->GetMethodID(ctx_cls, "getFilesDir", "()Ljava/io/File;");
-            if (!clear_if_exception(env) && get_files) {
-                file_obj = env->CallObjectMethod(app, get_files);
-                if (clear_if_exception(env)) {
-                    if (file_obj) env->DeleteLocalRef(file_obj);
-                    file_obj = nullptr;
-                }
-            }
-        }
-        if (file_obj) {
-            jclass f_cls = env->GetObjectClass(file_obj);
-            jmethodID get_abs = (!clear_if_exception(env) && f_cls)
-                                    ? env->GetMethodID(f_cls, "getAbsolutePath", "()Ljava/lang/String;")
-                                    : nullptr;
-            if (clear_if_exception(env)) get_abs = nullptr;
-            jstring path_j = get_abs ? static_cast<jstring>(env->CallObjectMethod(file_obj, get_abs)) : nullptr;
+        std::string ext_cand = read_java_file_abs_path(env, file_obj);
+        if (file_obj) env->DeleteLocalRef(file_obj);
+        if (try_writable_root(ext_cand)) {
+            res.resolved_root_dir = ext_cand;
+        } else if (ctx_cls) {
+            jmethodID get_files_mid = env->GetMethodID(ctx_cls, "getFilesDir", "()Ljava/io/File;");
+            jobject priv_obj = (!clear_if_exception(env) && get_files_mid) ? env->CallObjectMethod(app, get_files_mid) : nullptr;
             if (clear_if_exception(env)) {
-                if (path_j) env->DeleteLocalRef(path_j);
-                path_j = nullptr;
+                if (priv_obj) env->DeleteLocalRef(priv_obj);
+                priv_obj = nullptr;
             }
-            if (path_j) {
-                const char* c = env->GetStringUTFChars(path_j, nullptr);
-                if (!clear_if_exception(env) && c) {
-                    res.resolved_root_dir = std::string(c) + "/EPHS";
-                    env->ReleaseStringUTFChars(path_j, c);
-                }
-                env->DeleteLocalRef(path_j);
+            std::string priv_cand = read_java_file_abs_path(env, priv_obj);
+            if (priv_obj) env->DeleteLocalRef(priv_obj);
+            if (try_writable_root(priv_cand)) {
+                res.resolved_root_dir = priv_cand;
+            } else if (!ext_cand.empty()) {
+                res.resolved_root_dir = ext_cand;
             }
-            if (f_cls) env->DeleteLocalRef(f_cls);
-            env->DeleteLocalRef(file_obj);
         }
         if (ctx_cls) env->DeleteLocalRef(ctx_cls);
-        res.status_detail = "Using scoped app storage (" + res.resolved_root_dir + ")";
+        res.status_detail = "Using app storage (" + res.resolved_root_dir + ")";
         if (prompt_if_missing && sdk >= 30) {
             request_all_files_access_popup();
         }
+    } else if (try_writable_root("/data/user/0/com.roblox.client/files/EPHS")) {
+        res.resolved_root_dir = "/data/user/0/com.roblox.client/files/EPHS";
+        res.status_detail = "Using fallback private app storage (" + res.resolved_root_dir + ")";
     }
     if (app) env->DeleteLocalRef(app);
     if (attached) jvm->DetachCurrentThread();

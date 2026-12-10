@@ -1128,7 +1128,6 @@ int unc_xor_cipher(void* L) {
 }
 
 
-constexpr int kLuaUpvalue1 = -10003;
 std::atomic<double> g_fps_cap{60.0};
 
 int unc_lz4compress(void* L) {
@@ -4572,6 +4571,9 @@ bool ExecutorEngine::start() {
 
 #ifdef __ANDROID__
     auto st = android::initialize_storage_paths(false);
+    if (!st.resolved_root_dir.empty() && st.resolved_root_dir != broker_.fs().root().string()) {
+        broker_.set_storage_root(st.resolved_root_dir);
+    }
     broker_.set_storage_permission_granted(st.has_all_files_permission);
     broker_.log("INFO", st.status_detail);
 

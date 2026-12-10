@@ -739,6 +739,12 @@ void RuntimeBroker::clear_logs() {
     std::ofstream ofs(fs_.workspace_dir() / "ephs_console.log", std::ios::binary | std::ios::trunc);
 }
 
+void RuntimeBroker::set_storage_root(std::filesystem::path root_dir) {
+    std::lock_guard<std::mutex> lk(mu_);
+    fs_.set_root(std::move(root_dir));
+    fs_.ensure_initialized(nullptr);
+}
+
 void RuntimeBroker::set_storage_permission_granted(bool granted) noexcept {
     std::lock_guard<std::mutex> lk(mu_);
     storage_granted_ = granted;
