@@ -43,6 +43,15 @@ bool try_parse_ws_frame(std::string& rx_buf, std::uint8_t& out_opcode, std::stri
 void set_java_vm(JavaVM* vm) noexcept;
 JavaVM* get_java_vm() noexcept;
 jclass find_app_class(JNIEnv* env, const char* dot_class_name);
+bool read_android_editor_text(JNIEnv* env, std::string& out_text);
+void sync_android_editor_overlay(JNIEnv* env,
+                                 bool visible,
+                                 float vp_x, float vp_y, float vp_w, float vp_h,
+                                 float total_vp_w, float total_vp_h,
+                                 float ui_scale,
+                                 std::uint64_t revision,
+                                 const std::string& text,
+                                 bool request_focus);
 #endif
 
 StorageInitResult initialize_storage_paths(bool prompt_if_missing);

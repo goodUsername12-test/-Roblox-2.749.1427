@@ -179,7 +179,7 @@ end
 t("identifyexecutor", function() local n, v = identifyexecutor(); assert(n == "EPHS" and type(v) == "string", "bad name/ver") end)
 t("getexecutorname", function() assert(getexecutorname() == "EPHS", "bad executor name") end)
 t("checkcaller", function() assert(checkcaller() == true, "checkcaller false") end)
-t("getgenv_isolation", function() getgenv().__ephs_probe = 42; assert(getgenv().__ephs_probe == 42 and _G.__ephs_probe == nil, "genv leaked") end)
+t("getgenv_isolation", function() getgenv().__ephs_probe = 42; assert(getgenv().__ephs_probe == 42 and getrenv().__ephs_probe == nil and (_G == nil or _G.__ephs_probe == nil), "genv leaked") end)
 t("getrenv", function() assert(type(getrenv()) == "table" and getrenv().identifyexecutor == nil, "renv invalid") end)
 t("getreg", function() assert(type(getreg()) == "table", "getreg=" .. type(getreg())) end)
 t("getthread", function() assert(getthread() == coroutine.running(), "thread mismatch") end)
@@ -243,10 +243,10 @@ end)
 t("hookmetamethod_namecall", function()
     local old
     local hit = false
-    local obj = setmetatable({}, {
-        __metatable = "locked",
-        __namecall = function(self, v) return getnamecallmethod(), v end
-    })
+    local obj = newproxy(true)
+    local omt = getmetatable(obj)
+    omt.__metatable = "locked"
+    omt.__namecall = function(self, v) return getnamecallmethod(), v end
     old = hookmetamethod(obj, "__namecall", function(self, v)
         if getnamecallmethod() == "Probe" then
             hit = true
@@ -489,6 +489,13 @@ void DeltaOverlayController::set_editor_text(std::string text) {
     std::lock_guard<std::mutex> lk(mu_);
     if (script_tabs_.empty()) script_tabs_.push_back({"Main.luau", ""});
     script_tabs_[static_cast<size_t>(active_script_idx_)].text = std::move(text);
+    ++editor_revision_;
+}
+
+void DeltaOverlayController::sync_editor_text_from_host(std::string text) {
+    std::lock_guard<std::mutex> lk(mu_);
+    if (script_tabs_.empty()) script_tabs_.push_back({"Main.luau", ""});
+    script_tabs_[static_cast<size_t>(active_script_idx_)].text = std::move(text);
 }
 
 std::string DeltaOverlayController::editor_text() const {
@@ -497,11 +504,34 @@ std::string DeltaOverlayController::editor_text() const {
     return script_tabs_[static_cast<size_t>(active_script_idx_)].text;
 }
 
+std::uint64_t DeltaOverlayController::editor_revision() const noexcept {
+    std::lock_guard<std::mutex> lk(mu_);
+    return editor_revision_;
+}
+
+bool DeltaOverlayController::is_editor_focused() const noexcept {
+    std::lock_guard<std::mutex> lk(mu_);
+    return editor_focused_;
+}
+
+void DeltaOverlayController::set_editor_focused(bool v) noexcept {
+    std::lock_guard<std::mutex> lk(mu_);
+    editor_focused_ = v;
+}
+
+bool DeltaOverlayController::consume_focus_request() noexcept {
+    std::lock_guard<std::mutex> lk(mu_);
+    const bool r = editor_focus_requested_;
+    editor_focus_requested_ = false;
+    return r;
+}
+
 void DeltaOverlayController::add_script_tab(std::string title, std::string content) {
     std::lock_guard<std::mutex> lk(mu_);
     if (script_tabs_.size() >= 6) return;
     script_tabs_.push_back({std::move(title), std::move(content)});
     active_script_idx_ = static_cast<int>(script_tabs_.size() - 1);
+    ++editor_revision_;
 }
 
 int DeltaOverlayController::script_tab_count() const noexcept {
@@ -512,7 +542,10 @@ int DeltaOverlayController::script_tab_count() const noexcept {
 void DeltaOverlayController::select_script_tab(int idx) noexcept {
     std::lock_guard<std::mutex> lk(mu_);
     if (idx >= 0 && idx < static_cast<int>(script_tabs_.size())) {
-        active_script_idx_ = idx;
+        if (active_script_idx_ != idx) {
+            active_script_idx_ = idx;
+            ++editor_revision_;
+        }
     }
 }
 
@@ -595,6 +628,21 @@ Rect DeltaOverlayController::hub_item_rect_locked(int idx) const noexcept {
 Rect DeltaOverlayController::hub_item_rect(int idx) const noexcept {
     std::lock_guard<std::mutex> lk(mu_);
     return hub_item_rect_locked(idx);
+}
+
+Rect DeltaOverlayController::editor_rect_locked() const noexcept {
+    const float s = ui_scale_locked();
+    const Rect win = window_rect_locked();
+    const float cx = win.x + 148.0f * s;
+    const float cy = win.y + 52.0f * s;
+    const float cw = win.w - 160.0f * s;
+    const float ch = win.h - 108.0f * s;
+    return {cx, cy + 30.0f * s, cw, std::max(24.0f, ch - 30.0f * s)};
+}
+
+Rect DeltaOverlayController::editor_rect() const noexcept {
+    std::lock_guard<std::mutex> lk(mu_);
+    return editor_rect_locked();
 }
 
 void DeltaOverlayController::trigger_execute() {
@@ -735,18 +783,28 @@ bool DeltaOverlayController::on_touch(int raw_action, float x, float y) {
     if (action == kActionUp) {
         if (action_button_rect_locked(3).contains(x, y)) {
             expanded_ = false;
+            editor_focused_ = false;
             return true;
         }
         for (int i = 0; i < 5; ++i) {
             if (tab_rect_locked(i).contains(x, y)) {
                 active_tab_ = static_cast<DeltaTab>(i);
+                if (active_tab_ != DeltaTab::Editor) editor_focused_ = false;
                 return true;
             }
         }
         if (active_tab_ == DeltaTab::Editor) {
+            if (editor_rect_locked().contains(x, y)) {
+                editor_focused_ = true;
+                editor_focus_requested_ = true;
+                return true;
+            }
             for (int ti = 0; ti < static_cast<int>(script_tabs_.size()); ++ti) {
                 if (script_tab_rect_locked(ti).contains(x, y)) {
-                    active_script_idx_ = ti;
+                    if (active_script_idx_ != ti) {
+                        active_script_idx_ = ti;
+                        ++editor_revision_;
+                    }
                     return true;
                 }
             }
@@ -754,6 +812,7 @@ bool DeltaOverlayController::on_touch(int raw_action, float x, float y) {
                 int n = static_cast<int>(script_tabs_.size()) + 1;
                 script_tabs_.push_back({"Tab" + std::to_string(n) + ".luau", ""});
                 active_script_idx_ = static_cast<int>(script_tabs_.size()) - 1;
+                ++editor_revision_;
                 return true;
             }
             if (action_button_rect_locked(0).contains(x, y)) {
@@ -919,7 +978,9 @@ void DeltaOverlayController::build_draw_list(std::vector<drawing::Vertex2D>& out
         const float ed_y = cy + 30.0f * s;
         const float ed_h = ch - 30.0f * s;
         append_filled_rect_tris(out_verts, cx, ed_y, cw, ed_h, bg_card);
-        append_stroked_rect_tris(out_verts, cx, ed_y, cw, ed_h, 1.0f * s, border);
+        append_stroked_rect_tris(out_verts, cx, ed_y, cw, ed_h,
+                                 editor_focused_ ? (1.5f * s) : (1.0f * s),
+                                 editor_focused_ ? accent_cyan : border);
 
         const std::string buf = script_tabs_.empty() ? "" : script_tabs_[static_cast<size_t>(active_script_idx_)].text;
         const size_t max_ed_cols = static_cast<size_t>(std::max(12.0f, (cw - 20.0f * s) / (6.0f * 1.5f * s)));
@@ -943,6 +1004,7 @@ void DeltaOverlayController::build_draw_list(std::vector<drawing::Vertex2D>& out
                 ++cur_col;
             }
         }
+        if (editor_focused_ && ed_clipped.size() + 1 < 640) ed_clipped.push_back('|');
         append_bitmap_text_tris(out_verts, cx + 10.0f * s, ed_y + 10.0f * s, 1.5f * s, text_white, ed_clipped);
         static constexpr const char* kBtns[4] = {"Execute", "Clear", "Save", "Paste"};
         const Color4 bcols[4] = {accent_green, accent_amber, accent_cyan, border};

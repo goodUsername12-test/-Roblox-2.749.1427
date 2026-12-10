@@ -539,6 +539,31 @@ int main() {
         std::filesystem::remove_all(tmp, ec);
 
         CHECK(config::all_live_exec_hooks_verified());
+        CHECK(config::kFnLuaDCall.is_ready() && *config::kFnLuaDCall.rva == 0x023248d4u);
+
+        // Check DeltaOverlayController editor rect, focus, and revision tracking
+        std::error_code ec_ed;
+        auto tmp_ed = std::filesystem::temp_directory_path() / "ephs_editor_ui_test";
+        std::filesystem::remove_all(tmp_ed, ec_ed);
+        unc::RuntimeBroker bed(tmp_ed);
+        ui::DeltaOverlayController ued(bed);
+        ued.set_viewport(2560.0f, 1600.0f);
+        ued.set_expanded(true);
+        ued.set_active_tab(ui::DeltaTab::Editor);
+        const auto edr = ued.editor_rect();
+        CHECK(edr.w > 100.0f && edr.h > 100.0f);
+        const auto rev0 = ued.editor_revision();
+        ued.sync_editor_text_from_host("print(777)");
+        CHECK(ued.editor_text() == "print(777)");
+        CHECK(ued.editor_revision() == rev0);
+        CHECK(ued.on_touch(1, edr.x + 20.0f, edr.y + 20.0f));
+        CHECK(ued.is_editor_focused());
+        CHECK(ued.consume_focus_request());
+        CHECK(!ued.consume_focus_request());
+        ued.trigger_clear();
+        CHECK(ued.editor_text().empty());
+        CHECK(ued.editor_revision() > rev0);
+        std::filesystem::remove_all(tmp_ed, ec_ed);
     }
 
     std::cout << "EPHS host test summary: " << g_passed << " passed, " << g_failed << " failed.\n";

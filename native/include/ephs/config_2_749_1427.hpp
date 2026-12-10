@@ -57,6 +57,9 @@ inline constexpr ResolvedRva kFnLuaDPcall{
 inline constexpr ResolvedRva kFnLuaFCall{
     0x030d812c, "CI Run #30 llvm-objdump (f_call Pfunc passed to luaD_pcall at 0x2370004)", true
 };
+inline constexpr ResolvedRva kFnLuaDCall{
+    0x023248d4, "CI Run #101/#108/#109 llvm-objdump (luaD_call(L, func, nresults, yieldable))", true
+};
 inline constexpr ResolvedRva kFnLuaGetTop{
     0x0230dca4, "CI Run #17 llvm-objdump (0x40a1760 ldp base,top; sub; lsr #4)", true
 };
@@ -257,6 +260,7 @@ inline bool all_live_exec_hooks_verified() noexcept {
            kFnLuaPCall.is_ready() &&
            kFnLuaDPcall.is_ready() &&
            kFnLuaFCall.is_ready() &&
+           kFnLuaDCall.is_ready() &&
            kFnLuaPushCClosureK.is_ready() &&
            kFnLuaSetField.is_ready() &&
            kFnLuaGetField.is_ready() &&

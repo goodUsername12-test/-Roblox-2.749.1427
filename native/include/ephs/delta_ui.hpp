@@ -3,6 +3,7 @@
 #include "ephs/drawing_renderer.hpp"
 #include "ephs/unc_runtime.hpp"
 
+#include <cstdint>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -62,7 +63,12 @@ public:
     std::string device_summary() const;
 
     void set_editor_text(std::string text);
+    void sync_editor_text_from_host(std::string text);
     std::string editor_text() const;
+    std::uint64_t editor_revision() const noexcept;
+    bool is_editor_focused() const noexcept;
+    void set_editor_focused(bool v) noexcept;
+    bool consume_focus_request() noexcept;
     void add_script_tab(std::string title, std::string content);
     int active_script_tab() const noexcept { return active_script_idx_; }
     int script_tab_count() const noexcept;
@@ -85,6 +91,7 @@ public:
     Rect script_tab_rect(int idx) const noexcept;
     Rect action_button_rect(int idx) const noexcept; // 0=Execute, 1=Clear, 2=Save, 3=Close, 4=Paste
     Rect hub_item_rect(int idx) const noexcept;
+    Rect editor_rect() const noexcept;
 
     void build_draw_list(std::vector<drawing::Vertex2D>& out_verts,
                          std::vector<drawing::DrawTextCmd>& out_texts,
@@ -108,6 +115,7 @@ private:
     Rect script_tab_rect_locked(int idx) const noexcept;
     Rect action_button_rect_locked(int idx) const noexcept;
     Rect hub_item_rect_locked(int idx) const noexcept;
+    Rect editor_rect_locked() const noexcept;
 
     unc::RuntimeBroker& broker_;
     mutable std::mutex mu_;
@@ -130,6 +138,9 @@ private:
     std::string device_summary_ = "ABI: pending | GFX: Auto";
     std::vector<ScriptTabBuffer> script_tabs_;
     int active_script_idx_ = 0;
+    std::uint64_t editor_revision_ = 1;
+    bool editor_focused_ = false;
+    bool editor_focus_requested_ = false;
 
     void (*perm_cb_)(void*) = nullptr;
     void* perm_user_ = nullptr;

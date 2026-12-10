@@ -100,6 +100,7 @@ struct LuauApi {
     int (*lua_pcall)(void* L, int nargs, int nresults, int errfunc) = nullptr;
     int (*luaD_pcall)(void* L, FnLuaPFunc func, void* ud, std::ptrdiff_t old_top, std::ptrdiff_t ef) = nullptr;
     FnLuaPFunc f_call = nullptr;
+    void (*luaD_call)(void* L, void* func, int nresults, int yieldable) = nullptr;
     int (*lua_gettop)(void* L) = nullptr;
     void (*lua_settop)(void* L, int idx) = nullptr;
     int (*lua_type)(void* L, int idx) = nullptr;
@@ -155,6 +156,7 @@ struct LuauApi {
         lua_pcall = reinterpret_cast<decltype(lua_pcall)>(at(config::kFnLuaPCall));
         luaD_pcall = reinterpret_cast<decltype(luaD_pcall)>(at(config::kFnLuaDPcall));
         f_call = reinterpret_cast<decltype(f_call)>(at(config::kFnLuaFCall));
+        luaD_call = reinterpret_cast<decltype(luaD_call)>(at(config::kFnLuaDCall));
         lua_gettop = reinterpret_cast<decltype(lua_gettop)>(at(config::kFnLuaGetTop));
         lua_settop = reinterpret_cast<decltype(lua_settop)>(at(config::kFnLuaSetTop));
         lua_type = reinterpret_cast<decltype(lua_type)>(at(config::kFnLuaType));
@@ -193,7 +195,7 @@ struct LuauApi {
         load_proto = reinterpret_cast<decltype(load_proto)>(at(config::kFnLoadProto));
 
         valid = cpp_free && std_string_ctor && luau_compile_addr && ps_dtor && luau_load_protected &&
-                luau_load_raw && luaD_pcall && f_call &&
+                luau_load_raw && luaD_pcall && f_call && luaD_call &&
                 lua_gettop && lua_settop && lua_type && lua_index2addr &&
                 lua_tolstring && lua_pushlstring && lua_pushstring &&
                 lua_pushnumber && lua_pushboolean && lua_pushnil &&
@@ -212,8 +214,13 @@ struct LuaCallS {
     int nresults;
 };
 
+void ephs_f_call_noyield(void* L, void* ud) {
+    auto* c = static_cast<LuaCallS*>(ud);
+    g_lua.luaD_call(L, c->func, c->nresults, 0);
+}
+
 int safe_lua_pcall(void* L, int nargs, int nresults) {
-    if (!L || !g_lua.valid || !g_lua.luaD_pcall || !g_lua.f_call || nargs < 0) return -1;
+    if (!L || !g_lua.valid || !g_lua.luaD_pcall || !g_lua.luaD_call || nargs < 0) return -1;
     if (!stealth::is_readable_memory(L, 0x80)) return -1;
     const auto L_addr = reinterpret_cast<std::uintptr_t>(L);
     auto* stack = *reinterpret_cast<std::uint8_t**>(L_addr + 0x50);
@@ -227,7 +234,7 @@ int safe_lua_pcall(void* L, int nargs, int nresults) {
     std::uint8_t* fn_slot = top - offset_bytes;
     LuaCallS c{fn_slot, nresults};
     const std::ptrdiff_t old_top = fn_slot - stack;
-    const int status = g_lua.luaD_pcall(L, g_lua.f_call, &c, old_top, 0);
+    const int status = g_lua.luaD_pcall(L, &ephs_f_call_noyield, &c, old_top, 0);
 
     // Match 0x237001c..0x2370034: keep L->ci->top >= L->top without touching L->ci->func
     void* ci = *reinterpret_cast<void**>(L_addr + 0x38);
@@ -1282,7 +1289,11 @@ int unc_newcclosure_trampoline(void* L) {
     }
 
     const int argc = g_lua.lua_gettop(L);
-    g_lua.luaD_growstack(L, 2);
+    const auto slast = *reinterpret_cast<std::uintptr_t*>(L_addr + config::kLuaStateStackLastOffset);
+    const auto cur_top = *reinterpret_cast<std::uintptr_t*>(L_addr + config::kLuaStateTopOffset);
+    if (slast <= cur_top || (slast - cur_top) <= 32u) {
+        g_lua.luaD_growstack(L, 2);
+    }
     ci = *reinterpret_cast<void**>(L_addr + 0x38);
     auto* base = *reinterpret_cast<std::uint8_t**>(L_addr + 0x58);
     if (!stealth::is_readable_memory(base, 16)) return 0;
@@ -3242,10 +3253,36 @@ bool dispatch_roblox_touch_to_ui(jint ptr_id, jfloat x, jfloat y, jint rbx_event
     return false;
 }
 
+void sync_host_editor_from_ui_thread(JNIEnv* env) {
+    if (!env || !g_ui) return;
+    const bool show = g_ui->is_expanded() && (g_ui->active_tab() == ui::DeltaTab::Editor);
+    const ui::Rect ed = g_ui->editor_rect();
+    const bool req_focus = g_ui->consume_focus_request();
+    android::sync_android_editor_overlay(
+        env, show, ed.x, ed.y, ed.w, ed.h,
+        g_ui->viewport_width(), g_ui->viewport_height(),
+        g_ui->ui_scale(), g_ui->editor_revision(),
+        show ? g_ui->editor_text() : std::string(),
+        req_focus);
+}
+
+void pull_host_editor_before_touch(JNIEnv* env) {
+    if (!env || !g_ui) return;
+    if (g_ui->is_expanded() && g_ui->active_tab() == ui::DeltaTab::Editor) {
+        std::string edited;
+        if (android::read_android_editor_text(env, edited)) {
+            g_ui->sync_editor_text_from_host(std::move(edited));
+        }
+    }
+}
+
 void JNICALL hooked_native_pass_input(JNIEnv* env, jclass cls,
                                       jint ptr_id, jfloat x, jfloat y,
                                       jint event_type, jint view_w, jint view_h) {
-    if (dispatch_roblox_touch_to_ui(ptr_id, x, y, event_type, view_w, view_h)) {
+    pull_host_editor_before_touch(env);
+    const bool consumed = dispatch_roblox_touch_to_ui(ptr_id, x, y, event_type, view_w, view_h);
+    sync_host_editor_from_ui_thread(env);
+    if (consumed) {
         return;
     }
     if (g_orig_pass_input_addr != 0) {
@@ -3258,6 +3295,8 @@ void JNICALL hooked_native_pass_input_batch(JNIEnv* env, jclass cls,
                                             jintArray ptr_ids, jfloatArray coords,
                                             jint count, jint event_type,
                                             jint view_w, jint view_h) {
+    pull_host_editor_before_touch(env);
+    bool consumed = false;
     if (g_ui && env && coords && count >= 1) {
         const jsize arr_len = env->GetArrayLength(coords);
         if (env->ExceptionCheck()) {
@@ -3279,13 +3318,15 @@ void JNICALL hooked_native_pass_input_batch(JNIEnv* env, jclass cls,
             jfloat xy[2]{0.0f, 0.0f};
             env->GetFloatArrayRegion(coords, 0, 2, xy);
             if (!env->ExceptionCheck()) {
-                if (dispatch_roblox_touch_to_ui(ptr0, xy[0], xy[1], event_type, view_w, view_h)) {
-                    return;
-                }
+                consumed = dispatch_roblox_touch_to_ui(ptr0, xy[0], xy[1], event_type, view_w, view_h);
             } else {
                 env->ExceptionClear();
             }
         }
+    }
+    sync_host_editor_from_ui_thread(env);
+    if (consumed) {
+        return;
     }
     if (g_orig_input_addr != 0) {
         reinterpret_cast<FnNativePassInputBatch>(g_orig_input_addr)(

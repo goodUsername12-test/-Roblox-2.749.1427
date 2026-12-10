@@ -8,6 +8,7 @@
 #include <memory>
 #include <mutex>
 #include <random>
+#include <cmath>
 #include <sstream>
 #include <thread>
 #include "ephs/unc_runtime.hpp" 
@@ -1302,6 +1303,429 @@ bool ws_poll(std::uint64_t id, std::vector<std::string>& out_messages, bool& out
     out_messages.swap(sess->rx_messages);
     out_closed = sess->closed;
     return true;
+}
+
+
+namespace {
+std::mutex g_editor_mu;
+jobject g_editor_edittext = nullptr;
+jobject g_editor_parent = nullptr;
+bool g_editor_visible = false;
+std::uint64_t g_editor_last_rev = 0;
+int g_editor_last_l = -1;
+int g_editor_last_t = -1;
+int g_editor_last_w = -1;
+int g_editor_last_h = -1;
+
+jobject find_foreground_activity(JNIEnv* env) {
+    if (!env) return nullptr;
+    jclass at_cls = env->FindClass("android/app/ActivityThread");
+    if (clear_if_exception(env) || !at_cls) {
+        if (at_cls) env->DeleteLocalRef(at_cls);
+        return nullptr;
+    }
+    jmethodID cur_at = env->GetStaticMethodID(at_cls, "currentActivityThread", "()Landroid/app/ActivityThread;");
+    if (clear_if_exception(env) || !cur_at) {
+        env->DeleteLocalRef(at_cls);
+        return nullptr;
+    }
+    jobject at = env->CallStaticObjectMethod(at_cls, cur_at);
+    if (clear_if_exception(env) || !at) {
+        if (at) env->DeleteLocalRef(at);
+        env->DeleteLocalRef(at_cls);
+        return nullptr;
+    }
+    jfieldID acts_fid = env->GetFieldID(at_cls, "mActivities", "Landroid/util/ArrayMap;");
+    if (clear_if_exception(env) || !acts_fid) {
+        acts_fid = env->GetFieldID(at_cls, "mActivities", "Ljava/util/Map;");
+        clear_if_exception(env);
+    }
+    jobject acts_map = acts_fid ? env->GetObjectField(at, acts_fid) : nullptr;
+    if (clear_if_exception(env)) {
+        if (acts_map) env->DeleteLocalRef(acts_map);
+        acts_map = nullptr;
+    }
+
+    jobject chosen = nullptr;
+    jobject fallback = nullptr;
+    if (acts_map) {
+        jclass map_cls = env->FindClass("java/util/Map");
+        jclass col_cls = env->FindClass("java/util/Collection");
+        jclass it_cls = env->FindClass("java/util/Iterator");
+        jclass act_cls = env->FindClass("android/app/Activity");
+        clear_if_exception(env);
+        jmethodID values_mid = map_cls ? env->GetMethodID(map_cls, "values", "()Ljava/util/Collection;") : nullptr;
+        jmethodID iter_mid = col_cls ? env->GetMethodID(col_cls, "iterator", "()Ljava/util/Iterator;") : nullptr;
+        jmethodID has_next_mid = it_cls ? env->GetMethodID(it_cls, "hasNext", "()Z") : nullptr;
+        jmethodID next_mid = it_cls ? env->GetMethodID(it_cls, "next", "()Ljava/lang/Object;") : nullptr;
+        jmethodID is_fin_mid = act_cls ? env->GetMethodID(act_cls, "isFinishing", "()Z") : nullptr;
+        clear_if_exception(env);
+
+        jobject vals = (values_mid && iter_mid && has_next_mid && next_mid) ? env->CallObjectMethod(acts_map, values_mid) : nullptr;
+        if (clear_if_exception(env)) { if (vals) env->DeleteLocalRef(vals); vals = nullptr; }
+        jobject it = vals ? env->CallObjectMethod(vals, iter_mid) : nullptr;
+        if (clear_if_exception(env)) { if (it) env->DeleteLocalRef(it); it = nullptr; }
+        while (it && env->CallBooleanMethod(it, has_next_mid) == JNI_TRUE) {
+            if (clear_if_exception(env)) break;
+            jobject rec = env->CallObjectMethod(it, next_mid);
+            if (clear_if_exception(env) || !rec) {
+                if (rec) env->DeleteLocalRef(rec);
+                break;
+            }
+            jclass rec_cls = env->GetObjectClass(rec);
+            jfieldID act_fid = rec_cls ? env->GetFieldID(rec_cls, "activity", "Landroid/app/Activity;") : nullptr;
+            jfieldID paused_fid = rec_cls ? env->GetFieldID(rec_cls, "paused", "Z") : nullptr;
+            clear_if_exception(env);
+            jobject act = act_fid ? env->GetObjectField(rec, act_fid) : nullptr;
+            if (clear_if_exception(env)) { if (act) env->DeleteLocalRef(act); act = nullptr; }
+            jboolean paused = paused_fid ? env->GetBooleanField(rec, paused_fid) : JNI_FALSE;
+            clear_if_exception(env);
+            if (act) {
+                jboolean fin = is_fin_mid ? env->CallBooleanMethod(act, is_fin_mid) : JNI_FALSE;
+                clear_if_exception(env);
+                if (!fin) {
+                    if (!paused && !chosen) {
+                        chosen = env->NewLocalRef(act);
+                    } else if (!fallback) {
+                        fallback = env->NewLocalRef(act);
+                    }
+                }
+                env->DeleteLocalRef(act);
+            }
+            if (rec_cls) env->DeleteLocalRef(rec_cls);
+            env->DeleteLocalRef(rec);
+            if (chosen) break;
+        }
+        if (it) env->DeleteLocalRef(it);
+        if (vals) env->DeleteLocalRef(vals);
+        if (act_cls) env->DeleteLocalRef(act_cls);
+        if (it_cls) env->DeleteLocalRef(it_cls);
+        if (col_cls) env->DeleteLocalRef(col_cls);
+        if (map_cls) env->DeleteLocalRef(map_cls);
+        env->DeleteLocalRef(acts_map);
+    }
+    env->DeleteLocalRef(at);
+    env->DeleteLocalRef(at_cls);
+    if (chosen) {
+        if (fallback) env->DeleteLocalRef(fallback);
+        return chosen;
+    }
+    return fallback;
+}
+
+void toggle_soft_keyboard(JNIEnv* env, jobject activity, jobject view, bool show) {
+    if (!env || !activity || !view) return;
+    jclass ctx_cls = env->GetObjectClass(activity);
+    jmethodID get_svc = ctx_cls ? env->GetMethodID(ctx_cls, "getSystemService", "(Ljava/lang/String;)Ljava/lang/Object;") : nullptr;
+    clear_if_exception(env);
+    jstring svc_s = env->NewStringUTF("input_method");
+    jobject imm = (get_svc && svc_s) ? env->CallObjectMethod(activity, get_svc, svc_s) : nullptr;
+    clear_if_exception(env);
+    if (imm) {
+        jclass imm_cls = env->GetObjectClass(imm);
+        if (show) {
+            jmethodID show_mid = imm_cls ? env->GetMethodID(imm_cls, "showSoftInput", "(Landroid/view/View;I)Z") : nullptr;
+            clear_if_exception(env);
+            if (show_mid) {
+                env->CallBooleanMethod(imm, show_mid, view, 1);
+                clear_if_exception(env);
+            }
+        } else {
+            jclass view_cls = env->GetObjectClass(view);
+            jmethodID tok_mid = view_cls ? env->GetMethodID(view_cls, "getWindowToken", "()Landroid/os/IBinder;") : nullptr;
+            clear_if_exception(env);
+            jobject tok = tok_mid ? env->CallObjectMethod(view, tok_mid) : nullptr;
+            clear_if_exception(env);
+            jmethodID hide_mid = imm_cls ? env->GetMethodID(imm_cls, "hideSoftInputFromWindow", "(Landroid/os/IBinder;I)Z") : nullptr;
+            clear_if_exception(env);
+            if (hide_mid && tok) {
+                env->CallBooleanMethod(imm, hide_mid, tok, 0);
+                clear_if_exception(env);
+            }
+            if (tok) env->DeleteLocalRef(tok);
+            if (view_cls) env->DeleteLocalRef(view_cls);
+        }
+        if (imm_cls) env->DeleteLocalRef(imm_cls);
+        env->DeleteLocalRef(imm);
+    }
+    if (svc_s) env->DeleteLocalRef(svc_s);
+    if (ctx_cls) env->DeleteLocalRef(ctx_cls);
+}
+}  // namespace
+
+bool read_android_editor_text(JNIEnv* env, std::string& out_text) {
+    if (!env) return false;
+    std::lock_guard<std::mutex> lk(g_editor_mu);
+    if (!g_editor_edittext || !g_editor_visible) return false;
+    jclass et_cls = env->GetObjectClass(g_editor_edittext);
+    jmethodID get_text = et_cls ? env->GetMethodID(et_cls, "getText", "()Landroid/text/Editable;") : nullptr;
+    clear_if_exception(env);
+    jobject ed = get_text ? env->CallObjectMethod(g_editor_edittext, get_text) : nullptr;
+    if (clear_if_exception(env)) { if (ed) env->DeleteLocalRef(ed); ed = nullptr; }
+    bool ok = false;
+    if (ed) {
+        jclass cs_cls = env->GetObjectClass(ed);
+        jmethodID to_str = cs_cls ? env->GetMethodID(cs_cls, "toString", "()Ljava/lang/String;") : nullptr;
+        clear_if_exception(env);
+        jstring js = to_str ? static_cast<jstring>(env->CallObjectMethod(ed, to_str)) : nullptr;
+        if (clear_if_exception(env)) { if (js) env->DeleteLocalRef(js); js = nullptr; }
+        if (js) {
+            const char* utf = env->GetStringUTFChars(js, nullptr);
+            if (!clear_if_exception(env) && utf) {
+                out_text = utf;
+                env->ReleaseStringUTFChars(js, utf);
+                ok = true;
+            }
+            env->DeleteLocalRef(js);
+        }
+        if (cs_cls) env->DeleteLocalRef(cs_cls);
+        env->DeleteLocalRef(ed);
+    }
+    if (et_cls) env->DeleteLocalRef(et_cls);
+    return ok;
+}
+
+void sync_android_editor_overlay(JNIEnv* env,
+                                 bool visible,
+                                 float vp_x, float vp_y, float vp_w, float vp_h,
+                                 float total_vp_w, float total_vp_h,
+                                 float ui_scale,
+                                 std::uint64_t revision,
+                                 const std::string& text,
+                                 bool request_focus) {
+    if (!env) return;
+    std::lock_guard<std::mutex> lk(g_editor_mu);
+    if (!visible && !g_editor_edittext) return;
+
+    jobject activity = find_foreground_activity(env);
+    if (!activity) return;
+
+    jclass act_cls = env->GetObjectClass(activity);
+    jmethodID get_win = act_cls ? env->GetMethodID(act_cls, "getWindow", "()Landroid/view/Window;") : nullptr;
+    clear_if_exception(env);
+    jobject win = get_win ? env->CallObjectMethod(activity, get_win) : nullptr;
+    if (clear_if_exception(env)) { if (win) env->DeleteLocalRef(win); win = nullptr; }
+    jobject content = nullptr;
+    if (win) {
+        jclass win_cls = env->GetObjectClass(win);
+        jmethodID find_id = win_cls ? env->GetMethodID(win_cls, "findViewById", "(I)Landroid/view/View;") : nullptr;
+        clear_if_exception(env);
+        content = find_id ? env->CallObjectMethod(win, find_id, static_cast<jint>(0x01020002)) : nullptr;
+        if (clear_if_exception(env)) { if (content) env->DeleteLocalRef(content); content = nullptr; }
+        if (win_cls) env->DeleteLocalRef(win_cls);
+        env->DeleteLocalRef(win);
+    }
+    if (act_cls) env->DeleteLocalRef(act_cls);
+
+    if (!content) {
+        env->DeleteLocalRef(activity);
+        return;
+    }
+
+    if (!visible) {
+        if (g_editor_edittext && g_editor_visible) {
+            jclass et_cls = env->GetObjectClass(g_editor_edittext);
+            jmethodID clear_foc = et_cls ? env->GetMethodID(et_cls, "clearFocus", "()V") : nullptr;
+            jmethodID set_vis = et_cls ? env->GetMethodID(et_cls, "setVisibility", "(I)V") : nullptr;
+            clear_if_exception(env);
+            if (clear_foc) { env->CallVoidMethod(g_editor_edittext, clear_foc); clear_if_exception(env); }
+            if (set_vis) { env->CallVoidMethod(g_editor_edittext, set_vis, 8); clear_if_exception(env); }
+            if (et_cls) env->DeleteLocalRef(et_cls);
+            toggle_soft_keyboard(env, activity, g_editor_edittext, false);
+            g_editor_visible = false;
+        }
+        env->DeleteLocalRef(content);
+        env->DeleteLocalRef(activity);
+        return;
+    }
+
+    jclass view_cls = env->GetObjectClass(content);
+    jmethodID get_w = view_cls ? env->GetMethodID(view_cls, "getWidth", "()I") : nullptr;
+    jmethodID get_h = view_cls ? env->GetMethodID(view_cls, "getHeight", "()I") : nullptr;
+    clear_if_exception(env);
+    const jint cw = get_w ? env->CallIntMethod(content, get_w) : 0;
+    const jint ch = get_h ? env->CallIntMethod(content, get_h) : 0;
+    clear_if_exception(env);
+    if (view_cls) env->DeleteLocalRef(view_cls);
+    if (cw <= 0 || ch <= 0 || total_vp_w <= 1.0f || total_vp_h <= 1.0f) {
+        env->DeleteLocalRef(content);
+        env->DeleteLocalRef(activity);
+        return;
+    }
+
+    const float sx = static_cast<float>(cw) / total_vp_w;
+    const float sy = static_cast<float>(ch) / total_vp_h;
+    const int left = std::max(0, static_cast<int>(std::lround(vp_x * sx)));
+    const int top = std::max(0, static_cast<int>(std::lround(vp_y * sy)));
+    const int width = std::max(40, static_cast<int>(std::lround(vp_w * sx)));
+    const int height = std::max(40, static_cast<int>(std::lround(vp_h * sy)));
+
+    if (g_editor_parent && env->IsSameObject(g_editor_parent, content) != JNI_TRUE) {
+        if (g_editor_edittext) {
+            env->DeleteGlobalRef(g_editor_edittext);
+            g_editor_edittext = nullptr;
+        }
+        env->DeleteGlobalRef(g_editor_parent);
+        g_editor_parent = nullptr;
+        g_editor_visible = false;
+        g_editor_last_rev = 0;
+    }
+
+    jclass lp_cls = env->FindClass("android/widget/FrameLayout$LayoutParams");
+    jmethodID lp_ctor = lp_cls ? env->GetMethodID(lp_cls, "<init>", "(II)V") : nullptr;
+    jfieldID lm_fid = lp_cls ? env->GetFieldID(lp_cls, "leftMargin", "I") : nullptr;
+    jfieldID tm_fid = lp_cls ? env->GetFieldID(lp_cls, "topMargin", "I") : nullptr;
+    clear_if_exception(env);
+
+    bool created = false;
+    if (!g_editor_edittext && lp_cls && lp_ctor && lm_fid && tm_fid) {
+        jclass et_cls = env->FindClass("android/widget/EditText");
+        jmethodID et_ctor = et_cls ? env->GetMethodID(et_cls, "<init>", "(Landroid/content/Context;)V") : nullptr;
+        clear_if_exception(env);
+        jobject et = et_ctor ? env->NewObject(et_cls, et_ctor, activity) : nullptr;
+        if (clear_if_exception(env)) { if (et) env->DeleteLocalRef(et); et = nullptr; }
+        if (et) {
+            auto call_v_i = [&](const char* nm, jint arg) {
+                jmethodID m = env->GetMethodID(et_cls, nm, "(I)V");
+                if (!clear_if_exception(env) && m) { env->CallVoidMethod(et, m, arg); clear_if_exception(env); }
+            };
+            auto call_v_z = [&](const char* nm, jboolean arg) {
+                jmethodID m = env->GetMethodID(et_cls, nm, "(Z)V");
+                if (!clear_if_exception(env) && m) { env->CallVoidMethod(et, m, arg); clear_if_exception(env); }
+            };
+            call_v_z("setSingleLine", JNI_FALSE);
+            call_v_i("setInputType", static_cast<jint>(0x000A0001));
+            call_v_i("setImeOptions", static_cast<jint>(0x12000000));
+            call_v_z("setHorizontallyScrolling", JNI_FALSE);
+            call_v_i("setGravity", static_cast<jint>(0x33));
+            call_v_i("setBackgroundColor", static_cast<jint>(0xFF192338));
+            call_v_i("setTextColor", static_cast<jint>(0xFFF2F7FF));
+            call_v_i("setHintTextColor", static_cast<jint>(0xFF8A99B3));
+            call_v_z("setFocusable", JNI_TRUE);
+            call_v_z("setFocusableInTouchMode", JNI_TRUE);
+
+            jmethodID set_hint = env->GetMethodID(et_cls, "setHint", "(Ljava/lang/CharSequence;)V");
+            jstring hint_j = env->NewStringUTF("Type or paste Luau script here...");
+            if (!clear_if_exception(env) && set_hint && hint_j) {
+                env->CallVoidMethod(et, set_hint, hint_j);
+                clear_if_exception(env);
+            }
+            if (hint_j) env->DeleteLocalRef(hint_j);
+
+            jclass tf_cls = env->FindClass("android/graphics/Typeface");
+            jfieldID mono_fid = tf_cls ? env->GetStaticFieldID(tf_cls, "MONOSPACE", "Landroid/graphics/Typeface;") : nullptr;
+            clear_if_exception(env);
+            jobject mono = mono_fid ? env->GetStaticObjectField(tf_cls, mono_fid) : nullptr;
+            clear_if_exception(env);
+            if (mono) {
+                jmethodID set_tf = env->GetMethodID(et_cls, "setTypeface", "(Landroid/graphics/Typeface;)V");
+                if (!clear_if_exception(env) && set_tf) { env->CallVoidMethod(et, set_tf, mono); clear_if_exception(env); }
+                env->DeleteLocalRef(mono);
+            }
+            if (tf_cls) env->DeleteLocalRef(tf_cls);
+
+            const float text_px = std::max(14.0f, 13.5f * ui_scale * sy);
+            jmethodID set_ts = env->GetMethodID(et_cls, "setTextSize", "(IF)V");
+            if (!clear_if_exception(env) && set_ts) { env->CallVoidMethod(et, set_ts, 0, text_px); clear_if_exception(env); }
+
+            const int pad = std::max(8, static_cast<int>(std::lround(10.0f * ui_scale * sy)));
+            jmethodID set_pad = env->GetMethodID(et_cls, "setPadding", "(IIII)V");
+            if (!clear_if_exception(env) && set_pad) { env->CallVoidMethod(et, set_pad, pad, pad, pad, pad); clear_if_exception(env); }
+
+            jobject lp = env->NewObject(lp_cls, lp_ctor, width, height);
+            if (!clear_if_exception(env) && lp) {
+                env->SetIntField(lp, lm_fid, left);
+                env->SetIntField(lp, tm_fid, top);
+                jclass vg_cls = env->GetObjectClass(content);
+                jmethodID add_v = vg_cls ? env->GetMethodID(vg_cls, "addView", "(Landroid/view/View;Landroid/view/ViewGroup$LayoutParams;)V") : nullptr;
+                clear_if_exception(env);
+                if (add_v) {
+                    env->CallVoidMethod(content, add_v, et, lp);
+                    if (!clear_if_exception(env)) {
+                        g_editor_edittext = env->NewGlobalRef(et);
+                        g_editor_parent = env->NewGlobalRef(content);
+                        g_editor_last_l = left;
+                        g_editor_last_t = top;
+                        g_editor_last_w = width;
+                        g_editor_last_h = height;
+                        created = true;
+                    }
+                }
+                if (vg_cls) env->DeleteLocalRef(vg_cls);
+                env->DeleteLocalRef(lp);
+            }
+            env->DeleteLocalRef(et);
+        }
+        if (et_cls) env->DeleteLocalRef(et_cls);
+    }
+
+    if (g_editor_edittext) {
+        jclass et_cls = env->GetObjectClass(g_editor_edittext);
+        if (!created && lp_cls && lp_ctor && lm_fid && tm_fid &&
+            (left != g_editor_last_l || top != g_editor_last_t || width != g_editor_last_w || height != g_editor_last_h)) {
+            jobject lp = env->NewObject(lp_cls, lp_ctor, width, height);
+            if (!clear_if_exception(env) && lp) {
+                env->SetIntField(lp, lm_fid, left);
+                env->SetIntField(lp, tm_fid, top);
+                jmethodID set_lp = env->GetMethodID(et_cls, "setLayoutParams", "(Landroid/view/ViewGroup$LayoutParams;)V");
+                if (!clear_if_exception(env) && set_lp) {
+                    env->CallVoidMethod(g_editor_edittext, set_lp, lp);
+                    clear_if_exception(env);
+                    g_editor_last_l = left;
+                    g_editor_last_t = top;
+                    g_editor_last_w = width;
+                    g_editor_last_h = height;
+                }
+                env->DeleteLocalRef(lp);
+            }
+        }
+        if (!g_editor_visible) {
+            jmethodID set_vis = env->GetMethodID(et_cls, "setVisibility", "(I)V");
+            if (!clear_if_exception(env) && set_vis) {
+                env->CallVoidMethod(g_editor_edittext, set_vis, 0);
+                clear_if_exception(env);
+            }
+            jmethodID bring_front = env->GetMethodID(et_cls, "bringToFront", "()V");
+            if (!clear_if_exception(env) && bring_front) {
+                env->CallVoidMethod(g_editor_edittext, bring_front);
+                clear_if_exception(env);
+            }
+            g_editor_visible = true;
+        }
+        if (created || g_editor_last_rev != revision) {
+            jmethodID set_text = env->GetMethodID(et_cls, "setText", "(Ljava/lang/CharSequence;)V");
+            jstring txt_j = env->NewStringUTF(text.c_str());
+            if (!clear_if_exception(env) && set_text && txt_j) {
+                env->CallVoidMethod(g_editor_edittext, set_text, txt_j);
+                clear_if_exception(env);
+                jmethodID len_mid = env->GetMethodID(et_cls, "length", "()I");
+                jmethodID set_sel = env->GetMethodID(et_cls, "setSelection", "(I)V");
+                clear_if_exception(env);
+                if (len_mid && set_sel) {
+                    const jint len_val = env->CallIntMethod(g_editor_edittext, len_mid);
+                    if (!clear_if_exception(env) && len_val >= 0) {
+                        env->CallVoidMethod(g_editor_edittext, set_sel, len_val);
+                        clear_if_exception(env);
+                    }
+                }
+                g_editor_last_rev = revision;
+            }
+            if (txt_j) env->DeleteLocalRef(txt_j);
+        }
+        if (request_focus) {
+            jmethodID req_foc = env->GetMethodID(et_cls, "requestFocus", "()Z");
+            if (!clear_if_exception(env) && req_foc) {
+                env->CallBooleanMethod(g_editor_edittext, req_foc);
+                clear_if_exception(env);
+            }
+            toggle_soft_keyboard(env, activity, g_editor_edittext, true);
+        }
+        if (et_cls) env->DeleteLocalRef(et_cls);
+    }
+
+    if (lp_cls) env->DeleteLocalRef(lp_cls);
+    env->DeleteLocalRef(content);
+    env->DeleteLocalRef(activity);
 }
 
 void ws_close(std::uint64_t id) {
