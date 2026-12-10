@@ -285,6 +285,10 @@ void elevate_lua_state(void* L, std::uint32_t identity, std::uint64_t caps) noex
 
 
 struct SecCtxSnapshot {
+    void* L = nullptr;
+    void* es = nullptr;
+    std::uint64_t es_caps = 0;
+    bool es_valid = false;
     void* sec = nullptr;
     std::uint32_t identity = 0;
     std::uint64_t caps = 0;
@@ -294,7 +298,18 @@ struct SecCtxSnapshot {
 
 SecCtxSnapshot save_sec_ctx(void* L) noexcept {
     SecCtxSnapshot snap{};
+    snap.L = L;
     if (!L || !g_lua.valid || !g_lua.get_sec_ctx) return snap;
+    if (g_lua.get_extraspace && config::kExtraSpaceOffsets.capabilities.has_value()) {
+        if (void* es = g_lua.get_extraspace(L)) {
+            if (stealth::is_readable_memory(es, *config::kExtraSpaceOffsets.capabilities + sizeof(std::uint64_t))) {
+                snap.es = es;
+                snap.es_caps = *reinterpret_cast<const std::uint64_t*>(
+                    reinterpret_cast<std::uintptr_t>(es) + *config::kExtraSpaceOffsets.capabilities);
+                snap.es_valid = true;
+            }
+        }
+    }
     if (void* sec = g_lua.get_sec_ctx(L)) {
         if (stealth::is_readable_memory(sec, 0x38u)) {
             snap.sec = sec;
@@ -311,6 +326,11 @@ SecCtxSnapshot save_sec_ctx(void* L) noexcept {
 }
 
 void restore_sec_ctx(const SecCtxSnapshot& snap) noexcept {
+    if (snap.es_valid && snap.es && config::kExtraSpaceOffsets.capabilities.has_value() &&
+        stealth::is_readable_memory(snap.es, *config::kExtraSpaceOffsets.capabilities + sizeof(std::uint64_t))) {
+        *reinterpret_cast<std::uint64_t*>(
+            reinterpret_cast<std::uintptr_t>(snap.es) + *config::kExtraSpaceOffsets.capabilities) = snap.es_caps;
+    }
     if (!snap.valid || !snap.sec || !stealth::is_readable_memory(snap.sec, 0x38u)) return;
     *reinterpret_cast<std::uint32_t*>(
         reinterpret_cast<std::uintptr_t>(snap.sec) + config::kSecCtxIdentityOffset) = snap.identity;
@@ -868,7 +888,14 @@ int unc_getrawmetatable(void* L) {
             return 1;
         }
     }
-    g_lua.lua_getfield(L, kLuaGlobalsIndex, "getmetatable");
+    g_lua.lua_getfield(L, kLuaGlobalsIndex, "debug");
+    if (g_lua.lua_type(L, -1) == kLuaTTable) {
+        g_lua.lua_getfield(L, -1, "getmetatable");
+        g_lua.lua_remove(L, -2);
+    } else {
+        g_lua.lua_settop(L, -2);
+        g_lua.lua_getfield(L, kLuaGlobalsIndex, "getmetatable");
+    }
     if (g_lua.lua_type(L, -1) != kLuaTFunction) {
         g_lua.lua_settop(L, -2);
         g_lua.lua_pushnil(L);
@@ -903,7 +930,14 @@ int unc_setrawmetatable(void* L) {
             }
         }
     }
-    g_lua.lua_getfield(L, kLuaGlobalsIndex, "setmetatable");
+    g_lua.lua_getfield(L, kLuaGlobalsIndex, "debug");
+    if (g_lua.lua_type(L, -1) == kLuaTTable) {
+        g_lua.lua_getfield(L, -1, "setmetatable");
+        g_lua.lua_remove(L, -2);
+    } else {
+        g_lua.lua_settop(L, -2);
+        g_lua.lua_getfield(L, kLuaGlobalsIndex, "setmetatable");
+    }
     if (g_lua.lua_type(L, -1) != kLuaTFunction) {
         g_lua.lua_settop(L, -2);
         return 0;
@@ -1076,8 +1110,17 @@ int unc_b64_decode(void* L) {
 }
 
 int unc_sha256_hash(void* L) {
-    std::string hex = unc::sha256_hex(read_lua_str(L, 1));
+    std::string data = read_lua_str(L, 1);
+    std::string alg = (g_lua.lua_gettop(L) >= 2 && g_lua.lua_type(L, 2) == kLuaTString)
+                          ? read_lua_str(L, 2)
+                          : "sha256";
+    std::string hex = unc::hash_hex(data, alg);
     g_lua.lua_pushlstring(L, hex.data(), hex.size());
+    return 1;
+}
+
+int unc_getreg(void* L) {
+    g_lua.lua_pushvalue(L, kLuaRegistryIndex);
     return 1;
 }
 
@@ -1623,6 +1666,14 @@ int unc_debug_setconstant(void* L) {
     void* dst_tv = reinterpret_cast<void*>(k_addr + static_cast<std::uintptr_t>(idx) * 16u);
     if (stealth::is_readable_memory(dst_tv, 16)) {
         std::memcpy(dst_tv, val_tv, 16u);
+        const int vtt = *reinterpret_cast<const int*>(reinterpret_cast<std::uintptr_t>(val_tv) + 0x0c);
+        if (vtt >= 5 && vtt <= 9 && g_lua.luaC_barrierf &&
+            (*reinterpret_cast<const std::uint8_t*>(proto) & 4u) != 0u) {
+            void* gc_val = *reinterpret_cast<void* const*>(val_tv);
+            if (stealth::is_readable_memory(gc_val, 8)) {
+                g_lua.luaC_barrierf(L, proto, gc_val);
+            }
+        }
     }
     return 0;
 }
@@ -1952,7 +2003,8 @@ int unc_hookfunction(void* L) {
 
         *reinterpret_cast<std::uintptr_t*>(t_addr + config::kCClosureFuncOffset) =
             reinterpret_cast<std::uintptr_t>(&unc_hookfunction_c_trampoline);
-        *reinterpret_cast<std::uintptr_t*>(t_addr + config::kCClosureContOffset) = 0u;
+        *reinterpret_cast<std::uintptr_t*>(t_addr + config::kCClosureContOffset) =
+            reinterpret_cast<std::uintptr_t>(&unc_newcclosure_cont);
         *reinterpret_cast<std::uint8_t*>(t_addr + config::kClosureNupvaluesOffset) = 0u;
     } else {
         const std::uint64_t seq = g_hookfn_seq.fetch_add(1, std::memory_order_relaxed);
@@ -2128,6 +2180,7 @@ void register_unc_environment(void* L) {
     register_genv_fn(L, "checkcaller", &unc_checkcaller);
     register_genv_fn(L, "getgenv", &unc_getgenv);
     register_genv_fn(L, "getrenv", &unc_getrenv);
+    register_genv_fn(L, "getreg", &unc_getreg);
     register_genv_fn(L, "getthreadidentity", &unc_getthreadidentity);
     register_genv_fn(L, "setthreadidentity", &unc_setthreadidentity);
     register_genv_fn(L, "getidentity", &unc_getthreadidentity);
@@ -2474,6 +2527,7 @@ genv.getloadedmodules = function()
     return out
 end
 genv.getsenv = function(s) return renv end
+genv.getmenv = function(m) return renv end
 
 genv.fireclickdetector = function(cd, dist)
     pcall(function()
@@ -2484,6 +2538,30 @@ genv.fireproximityprompt = function(pp)
     pcall(function()
         if pp then pp:InputHoldBegin(); task.wait(); pp:InputHoldEnd() end
     end)
+end
+genv.firetouchinterest = function(part, toucher, toggle)
+    pcall(function()
+        if not part or not toucher then return end
+        if toggle == 0 then
+            if genv.firesignal and part.Touched then genv.firesignal(part.Touched, toucher) end
+        elseif toggle == 1 then
+            if genv.firesignal and part.TouchEnded then genv.firesignal(part.TouchEnded, toucher) end
+        end
+    end)
+end
+genv.setsimulationradius = function(rad, max_rad)
+    pcall(function()
+        local lp = game:GetService("Players").LocalPlayer
+        if lp then
+            lp.SimulationRadius = tonumber(rad) or 0
+            if max_rad ~= nil then lp.MaximumSimulationRadius = tonumber(max_rad) or 0 end
+        end
+    end)
+end
+genv.getcustomasset = function(path)
+    assert(type(path) == "string" and #path > 0, "getcustomasset expects a file path")
+    assert(genv.isfile(path), "getcustomasset file does not exist: " .. path)
+    return "rbxasset://EPHS/" .. path
 end
 
 local native_req = genv.request
@@ -2690,9 +2768,19 @@ genv.getscriptclosure = function(scr)
     end
     return nil
 end
-genv.getcallingscript = function() return nil end
+genv.getcallingscript = function()
+    for lvl = 2, 10 do
+        local ok_f, fn = pcall(debug.info, lvl, "f")
+        if not ok_f or type(fn) ~= "function" then break end
+        local ok_e, env = pcall(getfenv, fn)
+        if ok_e and type(env) == "table" then
+            local ok_s, scr = pcall(function() return env.script end)
+            if ok_s and typeof(scr) == "Instance" then return scr end
+        end
+    end
+    return nil
+end
 genv.getthread = function() return coroutine.running() end
-genv.getreg = function() return {} end
 genv.getgc = function() return {} end
 genv.filtergc = function() return {} end
 

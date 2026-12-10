@@ -141,6 +141,13 @@ int main() {
         CHECK(!unc::base64_decode("bad!").has_value());
 
         CHECK(unc::sha256_hex("abc") == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+        CHECK(unc::md5_hex("abc") == "900150983cd24fb0d6963f7d28e17f72");
+        CHECK(unc::sha1_hex("abc") == "a9993e364706816aba3e25717850c26c9cd0d89d");
+        CHECK(unc::sha384_hex("abc").size() == 96);
+        CHECK(unc::sha512_hex("abc").size() == 128);
+        CHECK(unc::hash_hex("abc", "MD5") == "900150983cd24fb0d6963f7d28e17f72");
+        CHECK(unc::hash_hex("abc", "SHA-1") == "a9993e364706816aba3e25717850c26c9cd0d89d");
+        CHECK(unc::hash_hex("abc", "sha256") == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
 
         std::string cipher = unc::xor_stream_cipher("hello", "k1");
         CHECK(unc::xor_stream_cipher(cipher, "k1") == "hello");
@@ -311,6 +318,10 @@ int main() {
         CHECK(u2.tablet_optimizer_enabled());
         u2.trigger_hub_preset(0);
         CHECK(b2.pending_script_count() == 1);
+        auto queued_unc = b2.drain_scripts();
+        std::string unc_bc, unc_err;
+        CHECK(luau_bc::compile_for_roblox_2_749_1427(queued_unc[0].source, unc_bc, &unc_err));
+        CHECK(unc_err.empty() && unc::is_plausible_luau_bytecode(unc_bc));
         std::filesystem::remove_all(std::filesystem::temp_directory_path() / "ephs_v45_test");
 
         std::string raw_lz4 = "EPHS_LZ4_PAYLOAD_EPHS_LZ4_PAYLOAD_EPHS_LZ4_PAYLOAD_12345";

@@ -51,6 +51,11 @@ private:
 std::string base64_encode(std::string_view bytes);
 std::optional<std::string> base64_decode(std::string_view b64);
 std::string sha256_hex(std::string_view bytes);
+std::string md5_hex(std::string_view bytes);
+std::string sha1_hex(std::string_view bytes);
+std::string sha384_hex(std::string_view bytes);
+std::string sha512_hex(std::string_view bytes);
+std::string hash_hex(std::string_view bytes, std::string_view algorithm);
 std::string xor_stream_cipher(std::string_view data, std::string_view key);
 std::string random_bytes(size_t count);
 std::string lz4_block_compress(std::string_view input);

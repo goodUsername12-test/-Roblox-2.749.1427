@@ -105,6 +105,9 @@ def main():
         dump_range(objdump_bin, so_path, "luaD_call_0x023248d4", 0x023248d4, 0x02324a60, 90)
         dump_range(objdump_bin, so_path, "yieldcheck_0x023700a0", 0x023700a0, 0x02370140, 45)
         dump_range(objdump_bin, so_path, "resume_entry_0x0230c3b0", 0x0230c3b0, 0x0230c540, 80)
+        dump_range(objdump_bin, so_path, "luaD_pcall_0x023077ac", 0x023077ac, 0x023078e0, 80)
+        dump_range(objdump_bin, so_path, "f_call_0x030d812c", 0x030d812c, 0x030d81a0, 40)
+        dump_range(objdump_bin, so_path, "lua_error_0x030d79f8", 0x030d79f8, 0x030d7aa0, 45)
 
 if __name__ == "__main__":
     main()
