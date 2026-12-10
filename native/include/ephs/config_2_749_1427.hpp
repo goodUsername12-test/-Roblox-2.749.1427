@@ -180,7 +180,7 @@ inline constexpr ResolvedRva kFnLuaError{
     0x030d79f8, "CI Run #86 llvm-objdump (luaG_errormsg / lua_error(L))", true
 };
 inline constexpr ResolvedRva kFnSetProtoCaps{
-    0x040aa9b0, "dumps/disasm_pcall.txt & 0x040aa9b0 (recursively sets Proto+0x18 capabilities)", true
+    0x040aa9b0, "UNVERIFIED: 0x040aa9b0 signature/args not yet confirmed by llvm-objdump", false
 };
 inline constexpr ResolvedRva kFnBindClosureCaps{
     0x02308c40, "dumps/disasm_pcall.txt 0x040e5098 (sets LClosure Proto+0x18 caps)", true
@@ -227,7 +227,7 @@ inline constexpr std::uintptr_t kSecCtxIdentityOffset = 0x00;
 inline constexpr std::uintptr_t kSecCtxCapsOffset = 0x28;
 
 struct ExtraSpaceOffsets {
-    std::optional<std::uintptr_t> identity = 0x30;      // SecurityContext/ExtraSpace identity slot (paired with TLS SecCtx +0x00)
+    std::optional<std::uintptr_t> identity = std::nullopt; // UNSET: writing 0x30 crashed lua_newthread (0x02303d7c -> 0x01b9cd64)
     std::optional<std::uintptr_t> capabilities = 0x38;  // Verified in CI Run #19 cap_compute_0x040aaa0c (ldr x20, [x8, #0x38])
     std::optional<std::uintptr_t> script_ptr = 0x38;    // Observed ldr x1, [x0, #0x38] at 0x40e5080
 };
@@ -244,7 +244,6 @@ inline bool all_live_exec_hooks_verified() noexcept {
            kFnReadUserdataRemapping.is_ready() &&
            kFnLoadProto.is_ready() &&
            kFnLuaError.is_ready() &&
-           kFnSetProtoCaps.is_ready() &&
            kFnStdStringCtor.is_ready() &&
            kFnLuauCompile.is_ready() &&
            kFnProtectedStringDtor.is_ready() &&

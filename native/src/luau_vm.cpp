@@ -197,7 +197,7 @@ struct LuauApi {
                 lua_createtable && lua_setfield && lua_getfield &&
                 lua_settable && lua_newthread && get_extraspace && get_sec_ctx && script_ctx_open_state &&
                 luaD_rawrunprotected && luaS_newlstr && luaF_newproto && luaF_newLclosure &&
-                luaC_barrierf && lua_error && set_proto_caps && luaD_growstack && read_userdata_remapping && load_proto;
+                luaC_barrierf && lua_error && luaD_growstack && read_userdata_remapping && load_proto;
     }
 };
 
@@ -273,6 +273,8 @@ void elevate_lua_state(void* L, std::uint32_t identity, std::uint64_t caps) noex
                 reinterpret_cast<std::uintptr_t>(sec) + config::kSecCtxIdentityOffset) = identity;
             *reinterpret_cast<std::uint64_t*>(
                 reinterpret_cast<std::uintptr_t>(sec) + config::kSecCtxCapsOffset) = caps;
+            *reinterpret_cast<std::uintptr_t*>(
+                reinterpret_cast<std::uintptr_t>(sec) + 0x30u) = 0u;
         }
     }
 }
@@ -848,7 +850,13 @@ int unc_getrawmetatable(void* L) {
             *reinterpret_cast<void**>(top_ptr) = mt;
             *reinterpret_cast<std::uint32_t*>(top_ptr + 8u) = 0u;
             *reinterpret_cast<std::int32_t*>(top_ptr + 12u) = kLuaTTable;
-            *reinterpret_cast<std::uintptr_t*>(L_addr + config::kLuaStateTopOffset) = top_ptr + 16u;
+            const std::uintptr_t new_top = top_ptr + 16u;
+            *reinterpret_cast<std::uintptr_t*>(L_addr + config::kLuaStateTopOffset) = new_top;
+            void* ci = *reinterpret_cast<void**>(L_addr + 0x38);
+            if (stealth::is_readable_memory(ci, 0x20)) {
+                auto* ci_top = reinterpret_cast<std::uintptr_t*>(reinterpret_cast<std::uintptr_t>(ci) + 0x10);
+                if (*ci_top < new_top) *ci_top = new_top;
+            }
             return 1;
         }
     }

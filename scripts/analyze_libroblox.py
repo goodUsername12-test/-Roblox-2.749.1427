@@ -102,16 +102,15 @@ def main():
         sys.exit(1)
 
     if "--find-compiler" in sys.argv[3:]:
-        dump_range(objdump_bin, so_path, "luau_load_0x023064a4", 0x023064a4, 0x023065a0, 70)
-        dump_range(objdump_bin, so_path, "luaG_errormsg_0x030d79f8", 0x030d79f8, 0x030d7aa0, 50)
-        dump_range(objdump_bin, so_path, "luaM_newPage_0x030da1e4", 0x030da1e4, 0x030da3a0, 110)
-        dump_range(objdump_bin, so_path, "luaM_new_0x0222487c", 0x0222487c, 0x02224900, 35)
-        dump_range(objdump_bin, so_path, "luaC_barrierf_0x0236a1f8", 0x0236a1f8, 0x0236a260, 28)
-        dump_range(objdump_bin, so_path, "luaD_growstack_0x0237c0b8", 0x0237c0b8, 0x0237c130, 30)
-        dump_range(objdump_bin, so_path, "luaH_new_0x0222495c", 0x0222495c, 0x02224a70, 50)
-        dump_range(objdump_bin, so_path, "lapi_gap_0x02226680", 0x02226680, 0x02226908, 120)
-        dump_range(objdump_bin, so_path, "lapi_meta_0x02227cd0", 0x02227cd0, 0x02228300, 180)
-        scan_relro_strings(so_path)
+        dump_range(objdump_bin, so_path, "lua_newthread_0x02303cd4", 0x02303cd4, 0x02304000, 160)
+        dump_range(objdump_bin, so_path, "get_sec_ctx_0x02313b30", 0x02313b30, 0x02313c40, 60)
+        dump_range(objdump_bin, so_path, "set_proto_caps_0x040aa9b0", 0x040aa9b0, 0x040aaa80, 60)
+        dump_range(objdump_bin, so_path, "bind_closure_caps_0x02308c40", 0x02308c40, 0x02308d10, 50)
+        dump_range(objdump_bin, so_path, "cap_from_script_0x02305970", 0x02305970, 0x02305a60, 60)
+        dump_range(objdump_bin, so_path, "luaB_pcall_0x0236ff84", 0x0236ff84, 0x02370080, 65)
+        dump_range(objdump_bin, so_path, "f_call_0x030d812c", 0x030d812c, 0x030d8180, 25)
+        dump_range(objdump_bin, so_path, "luaD_pcall_0x023077ac", 0x023077ac, 0x02307890, 55)
+        dump_range(objdump_bin, so_path, "open_state_0x023035c4", 0x023035c4, 0x02303780, 110)
 
 if __name__ == "__main__":
     main()
