@@ -229,13 +229,14 @@ inline constexpr std::uintptr_t kCClosureUpvalsOffset = 0x30;    // Verified Run
 inline constexpr std::uintptr_t kTableReadOnlyOffset = 0x04; // Verified Run #31 luaV_settable
 inline constexpr std::uintptr_t kTableMetatableOffset = 0x10; // Verified Run #110 lua_setmetatable 0x2227380
 inline constexpr std::uintptr_t kUdataMetatableOffset = 0x08; // Verified Run #110 lua_setmetatable 0x2227390
+inline constexpr std::uintptr_t kGlobalStateMtArrayOffset = 0x330; // Verified Run #111 lua_getmetatable 0x22274e0
 inline constexpr std::uintptr_t kTStringLenOffset = 0x14;    // Verified Run #49 luaS_newlstr
 inline constexpr std::uintptr_t kTStringDataOffset = 0x18;   // Verified Run #49 luaS_newlstr
 inline constexpr std::uintptr_t kSecCtxIdentityOffset = 0x00;
 inline constexpr std::uintptr_t kSecCtxCapsOffset = 0x28;
 
 struct ExtraSpaceOffsets {
-    std::optional<std::uintptr_t> identity = std::nullopt; // UNSET: writing 0x30 crashed lua_newthread (0x02303d7c -> 0x01b9cd64)
+    std::optional<std::uintptr_t> identity = 0x40; // Verified Run #112 0x0230a418 (ldr q0, [es, #0x40] -> sec + 0x00) & 0x0207f8d0
     std::optional<std::uintptr_t> capabilities = 0x38;  // Verified in CI Run #19 cap_compute_0x040aaa0c (ldr x20, [x8, #0x38])
     std::optional<std::uintptr_t> script_ptr = 0x38;    // Observed ldr x1, [x0, #0x38] at 0x40e5080
 };

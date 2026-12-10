@@ -294,6 +294,8 @@ void elevate_lua_state(void* L, std::uint32_t identity, std::uint64_t caps) noex
 struct SecCtxSnapshot {
     void* L = nullptr;
     void* es = nullptr;
+    std::uint32_t es_identity = 0;
+    bool es_id_valid = false;
     std::uint64_t es_caps = 0;
     bool es_valid = false;
     void* sec = nullptr;
@@ -307,10 +309,17 @@ SecCtxSnapshot save_sec_ctx(void* L) noexcept {
     SecCtxSnapshot snap{};
     snap.L = L;
     if (!L || !g_lua.valid || !g_lua.get_sec_ctx) return snap;
-    if (g_lua.get_extraspace && config::kExtraSpaceOffsets.capabilities.has_value()) {
+    if (g_lua.get_extraspace) {
         if (void* es = g_lua.get_extraspace(L)) {
-            if (stealth::is_readable_memory(es, *config::kExtraSpaceOffsets.capabilities + sizeof(std::uint64_t))) {
-                snap.es = es;
+            snap.es = es;
+            if (config::kExtraSpaceOffsets.identity.has_value() &&
+                stealth::is_readable_memory(es, *config::kExtraSpaceOffsets.identity + sizeof(std::uint32_t))) {
+                snap.es_identity = *reinterpret_cast<const std::uint32_t*>(
+                    reinterpret_cast<std::uintptr_t>(es) + *config::kExtraSpaceOffsets.identity);
+                snap.es_id_valid = true;
+            }
+            if (config::kExtraSpaceOffsets.capabilities.has_value() &&
+                stealth::is_readable_memory(es, *config::kExtraSpaceOffsets.capabilities + sizeof(std::uint64_t))) {
                 snap.es_caps = *reinterpret_cast<const std::uint64_t*>(
                     reinterpret_cast<std::uintptr_t>(es) + *config::kExtraSpaceOffsets.capabilities);
                 snap.es_valid = true;
@@ -333,6 +342,11 @@ SecCtxSnapshot save_sec_ctx(void* L) noexcept {
 }
 
 void restore_sec_ctx(const SecCtxSnapshot& snap) noexcept {
+    if (snap.es_id_valid && snap.es && config::kExtraSpaceOffsets.identity.has_value() &&
+        stealth::is_readable_memory(snap.es, *config::kExtraSpaceOffsets.identity + sizeof(std::uint32_t))) {
+        *reinterpret_cast<std::uint32_t*>(
+            reinterpret_cast<std::uintptr_t>(snap.es) + *config::kExtraSpaceOffsets.identity) = snap.es_identity;
+    }
     if (snap.es_valid && snap.es && config::kExtraSpaceOffsets.capabilities.has_value() &&
         stealth::is_readable_memory(snap.es, *config::kExtraSpaceOffsets.capabilities + sizeof(std::uint64_t))) {
         *reinterpret_cast<std::uint64_t*>(
@@ -882,6 +896,15 @@ int unc_getrawmetatable(void* L) {
             if (stealth::is_readable_memory(ud, 0x18)) {
                 mt = *reinterpret_cast<void* const*>(
                     reinterpret_cast<std::uintptr_t>(ud) + config::kUdataMetatableOffset);
+                handled = true;
+            }
+        } else if (tt >= 0 && tt < 12) {
+            void* global = *reinterpret_cast<void* const*>(
+                reinterpret_cast<std::uintptr_t>(L) + config::kLuaStateGlobalOffset);
+            if (stealth::is_readable_memory(global, config::kGlobalStateMtArrayOffset + 12u * sizeof(void*))) {
+                mt = *reinterpret_cast<void* const*>(
+                    reinterpret_cast<std::uintptr_t>(global) + config::kGlobalStateMtArrayOffset +
+                    static_cast<std::uintptr_t>(tt) * sizeof(void*));
                 handled = true;
             }
         }

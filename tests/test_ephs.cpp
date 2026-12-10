@@ -540,6 +540,10 @@ int main() {
 
         CHECK(config::all_live_exec_hooks_verified());
         CHECK(config::kFnLuaDCall.is_ready() && *config::kFnLuaDCall.rva == 0x023248d4u);
+        CHECK(config::kExtraSpaceOffsets.identity.has_value() && *config::kExtraSpaceOffsets.identity == 0x40u);
+        CHECK(config::kTableMetatableOffset == 0x10u);
+        CHECK(config::kUdataMetatableOffset == 0x08u);
+        CHECK(config::kGlobalStateMtArrayOffset == 0x330u);
 
         // Check DeltaOverlayController editor rect, focus, and revision tracking
         std::error_code ec_ed;
