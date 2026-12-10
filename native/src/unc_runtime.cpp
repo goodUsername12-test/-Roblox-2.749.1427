@@ -537,6 +537,320 @@ std::string xor_stream_cipher(std::string_view data, std::string_view key) {
 }
 
 
+
+namespace {
+std::vector<std::uint8_t> hash_raw_bytes(std::string_view bytes, std::string_view algorithm) {
+    const std::string hex = hash_hex(bytes, algorithm);
+    std::vector<std::uint8_t> out;
+    out.reserve(hex.size() / 2);
+    auto hex_n = [](char c) -> std::uint8_t {
+        if (c >= '0' && c <= '9') return static_cast<std::uint8_t>(c - '0');
+        if (c >= 'a' && c <= 'f') return static_cast<std::uint8_t>(c - 'a' + 10);
+        if (c >= 'A' && c <= 'F') return static_cast<std::uint8_t>(c - 'A' + 10);
+        return 0;
+    };
+    for (size_t i = 0; i + 1 < hex.size(); i += 2) {
+        out.push_back(static_cast<std::uint8_t>((hex_n(hex[i]) << 4) | hex_n(hex[i + 1])));
+    }
+    return out;
+}
+
+static constexpr std::array<std::uint8_t, 256> kAesSbox = {
+    0x63,0x7c,0x77,0x7b,0xf2,0x6b,0x6f,0xc5,0x30,0x01,0x67,0x2b,0xfe,0xd7,0xab,0x76,
+    0xca,0x82,0xc9,0x7d,0xfa,0x59,0x47,0xf0,0xad,0xd4,0xa2,0xaf,0x9c,0xa4,0x72,0xc0,
+    0xb7,0xfd,0x93,0x26,0x36,0x3f,0xf7,0xcc,0x34,0xa5,0xe5,0xf1,0x71,0xd8,0x31,0x15,
+    0x04,0xc7,0x23,0xc3,0x18,0x96,0x05,0x9a,0x07,0x12,0x80,0xe2,0xeb,0x27,0xb2,0x75,
+    0x09,0x83,0x2c,0x1a,0x1b,0x6e,0x5a,0xa0,0x52,0x3b,0xd6,0xb3,0x29,0xe3,0x2f,0x84,
+    0x53,0xd1,0x00,0xed,0x20,0xfc,0xb1,0x5b,0x6a,0xcb,0xbe,0x39,0x4a,0x4c,0x58,0xcf,
+    0xd0,0xef,0xaa,0xfb,0x43,0x4d,0x33,0x85,0x45,0xf9,0x02,0x7f,0x50,0x3c,0x9f,0xa8,
+    0x51,0xa3,0x40,0x8f,0x92,0x9d,0x38,0xf5,0xbc,0xb6,0xda,0x21,0x10,0xff,0xf3,0xd2,
+    0xcd,0x0c,0x13,0xec,0x5f,0x97,0x44,0x17,0xc4,0xa7,0x7e,0x3d,0x64,0x5d,0x19,0x73,
+    0x60,0x81,0x4f,0xdc,0x22,0x2a,0x90,0x88,0x46,0xee,0xb8,0x14,0xde,0x5e,0x0b,0xdb,
+    0xe0,0x32,0x3a,0x0a,0x49,0x06,0x24,0x5c,0xc2,0xd3,0xac,0x62,0x91,0x95,0xe4,0x79,
+    0xe7,0xc8,0x37,0x6d,0x8d,0xd5,0x4e,0xa9,0x6c,0x56,0xf4,0xea,0x65,0x7a,0xae,0x08,
+    0xba,0x78,0x25,0x2e,0x1c,0xa6,0xb4,0xc6,0xe8,0xdd,0x74,0x1f,0x4b,0xbd,0x8b,0x8a,
+    0x70,0x3e,0xb5,0x66,0x48,0x03,0xf6,0x0e,0x61,0x35,0x57,0xb9,0x86,0xc1,0x1d,0x9e,
+    0xe1,0xf8,0x98,0x11,0x69,0xd9,0x8e,0x94,0x9b,0x1e,0x87,0xe9,0xce,0x55,0x28,0xdf,
+    0x8c,0xa1,0x89,0x0d,0xbf,0xe6,0x42,0x68,0x41,0x99,0x2d,0x0f,0xb0,0x54,0xbb,0x16
+};
+
+static constexpr std::array<std::uint8_t, 256> kAesInvSbox = {
+    0x52,0x09,0x6a,0xd5,0x30,0x36,0xa5,0x38,0xbf,0x40,0xa3,0x9e,0x81,0xf3,0xd7,0xfb,
+    0x7c,0xe3,0x39,0x82,0x9b,0x2f,0xff,0x87,0x34,0x8e,0x43,0x44,0xc4,0xde,0xe9,0xcb,
+    0x54,0x7b,0x94,0x32,0xa6,0xc2,0x23,0x3d,0xee,0x4c,0x95,0x0b,0x42,0xfa,0xc3,0x4e,
+    0x08,0x2e,0xa1,0x66,0x28,0xd9,0x24,0xb2,0x76,0x5b,0xa2,0x49,0x6d,0x8b,0xd1,0x25,
+    0x72,0xf8,0xf6,0x64,0x86,0x68,0x98,0x16,0xd4,0xa4,0x5c,0xcc,0x5d,0x65,0xb6,0x92,
+    0x6c,0x70,0x48,0x50,0xfd,0xed,0xb9,0xda,0x5e,0x15,0x46,0x57,0xa7,0x8d,0x9d,0x84,
+    0x90,0xd8,0xab,0x00,0x8c,0xbc,0xd3,0x0a,0xf7,0xe4,0x58,0x05,0xb8,0xb3,0x45,0x06,
+    0xd0,0x2c,0x1e,0x8f,0xca,0x3f,0x0f,0x02,0xc1,0xaf,0xbd,0x03,0x01,0x13,0x8a,0x6b,
+    0x3a,0x91,0x11,0x41,0x4f,0x67,0xdc,0xea,0x97,0xf2,0xcf,0xce,0xf0,0xb4,0xe6,0x73,
+    0x96,0xac,0x74,0x22,0xe7,0xad,0x35,0x85,0xe2,0xf9,0x37,0xe8,0x1c,0x75,0xdf,0x6e,
+    0x47,0xf1,0x1a,0x71,0x1d,0x29,0xc5,0x89,0x6f,0xb7,0x62,0x0e,0xaa,0x18,0xbe,0x1b,
+    0xfc,0x56,0x3e,0x4b,0xc6,0xd2,0x79,0x20,0x9a,0xdb,0xc0,0xfe,0x78,0xcd,0x5a,0xf4,
+    0x1f,0xdd,0xa8,0x33,0x88,0x07,0xc7,0x31,0xb1,0x12,0x10,0x59,0x27,0x80,0xec,0x5f,
+    0x60,0x51,0x7f,0xa9,0x19,0xb5,0x4a,0x0d,0x2d,0xe5,0x7a,0x9f,0x93,0xc9,0x9c,0xef,
+    0xa0,0xe0,0x3b,0x4d,0xae,0x2a,0xf5,0xb0,0xc8,0xeb,0xbb,0x3c,0x83,0x53,0x99,0x61,
+    0x17,0x2b,0x04,0x7e,0xba,0x77,0xd6,0x26,0xe1,0x69,0x14,0x63,0x55,0x21,0x0c,0x7d
+};
+
+inline std::uint8_t gf_mul(std::uint8_t a, std::uint8_t b) noexcept {
+    std::uint8_t p = 0;
+    for (int i = 0; i < 8; ++i) {
+        if (b & 1u) p ^= a;
+        const bool hi = (a & 0x80u) != 0;
+        a = static_cast<std::uint8_t>(a << 1);
+        if (hi) a ^= 0x1bu;
+        b >>= 1;
+    }
+    return p;
+}
+
+struct AesCtx {
+    int nr = 14;
+    std::array<std::uint8_t, 240> rk{};
+
+    void init(const std::uint8_t* key, size_t key_len) {
+        static constexpr std::array<std::uint8_t, 11> kRcon = {
+            0x00,0x01,0x02,0x04,0x08,0x10,0x20,0x40,0x80,0x1b,0x36
+        };
+        const int nk = static_cast<int>(key_len / 4);
+        nr = (nk == 4) ? 10 : ((nk == 6) ? 12 : 14);
+        std::memcpy(rk.data(), key, key_len);
+        const int total_words = 4 * (nr + 1);
+        for (int i = nk; i < total_words; ++i) {
+            std::uint8_t temp[4];
+            std::memcpy(temp, &rk[(i - 1) * 4], 4);
+            if (i % nk == 0) {
+                const std::uint8_t t = temp[0];
+                temp[0] = kAesSbox[temp[1]] ^ kRcon[i / nk];
+                temp[1] = kAesSbox[temp[2]];
+                temp[2] = kAesSbox[temp[3]];
+                temp[3] = kAesSbox[t];
+            } else if (nk > 6 && (i % nk) == 4) {
+                for (int j = 0; j < 4; ++j) temp[j] = kAesSbox[temp[j]];
+            }
+            for (int j = 0; j < 4; ++j) {
+                rk[i * 4 + j] = rk[(i - nk) * 4 + j] ^ temp[j];
+            }
+        }
+    }
+
+    void encrypt_block(const std::uint8_t in[16], std::uint8_t out[16]) const {
+        std::uint8_t s[16];
+        for (int i = 0; i < 16; ++i) s[i] = in[i] ^ rk[i];
+        for (int round = 1; round <= nr; ++round) {
+            for (int i = 0; i < 16; ++i) s[i] = kAesSbox[s[i]];
+            std::uint8_t t = s[1]; s[1] = s[5]; s[5] = s[9]; s[9] = s[13]; s[13] = t;
+            std::swap(s[2], s[10]); std::swap(s[6], s[14]);
+            t = s[15]; s[15] = s[11]; s[11] = s[7]; s[7] = s[3]; s[3] = t;
+            if (round < nr) {
+                for (int c = 0; c < 4; ++c) {
+                    const std::uint8_t a0 = s[c*4+0], a1 = s[c*4+1], a2 = s[c*4+2], a3 = s[c*4+3];
+                    s[c*4+0] = gf_mul(a0,2) ^ gf_mul(a1,3) ^ a2 ^ a3;
+                    s[c*4+1] = a0 ^ gf_mul(a1,2) ^ gf_mul(a2,3) ^ a3;
+                    s[c*4+2] = a0 ^ a1 ^ gf_mul(a2,2) ^ gf_mul(a3,3);
+                    s[c*4+3] = gf_mul(a0,3) ^ a1 ^ a2 ^ gf_mul(a3,2);
+                }
+            }
+            for (int i = 0; i < 16; ++i) s[i] ^= rk[round * 16 + i];
+        }
+        std::memcpy(out, s, 16);
+    }
+
+    void decrypt_block(const std::uint8_t in[16], std::uint8_t out[16]) const {
+        std::uint8_t s[16];
+        for (int i = 0; i < 16; ++i) s[i] = in[i] ^ rk[nr * 16 + i];
+        for (int round = nr - 1; round >= 0; --round) {
+            std::uint8_t t = s[13]; s[13] = s[9]; s[9] = s[5]; s[5] = s[1]; s[1] = t;
+            std::swap(s[2], s[10]); std::swap(s[6], s[14]);
+            t = s[3]; s[3] = s[7]; s[7] = s[11]; s[11] = s[15]; s[15] = t;
+            for (int i = 0; i < 16; ++i) s[i] = kAesInvSbox[s[i]];
+            for (int i = 0; i < 16; ++i) s[i] ^= rk[round * 16 + i];
+            if (round > 0) {
+                for (int c = 0; c < 4; ++c) {
+                    const std::uint8_t a0 = s[c*4+0], a1 = s[c*4+1], a2 = s[c*4+2], a3 = s[c*4+3];
+                    s[c*4+0] = gf_mul(a0,14) ^ gf_mul(a1,11) ^ gf_mul(a2,13) ^ gf_mul(a3,9);
+                    s[c*4+1] = gf_mul(a0,9)  ^ gf_mul(a1,14) ^ gf_mul(a2,11) ^ gf_mul(a3,13);
+                    s[c*4+2] = gf_mul(a0,13) ^ gf_mul(a1,9)  ^ gf_mul(a2,14) ^ gf_mul(a3,11);
+                    s[c*4+3] = gf_mul(a0,11) ^ gf_mul(a1,13) ^ gf_mul(a2,9)  ^ gf_mul(a3,14);
+                }
+            }
+        }
+        std::memcpy(out, s, 16);
+    }
+};
+
+std::string normalize_aes_key(std::string_view key_b64) {
+    auto dec = base64_decode(key_b64);
+    std::string raw = dec.has_value() ? *dec : std::string(key_b64);
+    if (raw.size() == 16 || raw.size() == 24 || raw.size() == 32) return raw;
+    auto h = hash_raw_bytes(raw, "sha256");
+    return std::string(reinterpret_cast<const char*>(h.data()), h.size());
+}
+
+std::string normalize_aes_iv(std::string_view iv_b64, bool generate_if_empty) {
+    if (iv_b64.empty() && generate_if_empty) return random_bytes(16);
+    auto dec = base64_decode(iv_b64);
+    std::string raw = dec.has_value() ? *dec : std::string(iv_b64);
+    if (raw.size() < 16) raw.resize(16, '\0');
+    if (raw.size() > 16) raw.resize(16);
+    return raw;
+}
+
+std::string upper_ascii(std::string_view s) {
+    std::string out(s);
+    for (char& c : out) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+    return out;
+}
+}  // namespace
+
+std::string hmac_b64(std::string_view key, std::string_view data, std::string_view algorithm) {
+    std::string alg;
+    for (char ch : algorithm) {
+        if (ch != '-' && ch != '_') alg.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(ch))));
+    }
+    const size_t block_sz = (alg == "sha384" || alg == "sha512") ? 128u : 64u;
+    std::vector<std::uint8_t> k(key.begin(), key.end());
+    if (k.size() > block_sz) k = hash_raw_bytes(key, alg);
+    k.resize(block_sz, 0);
+    std::string o_pad(block_sz, '\0');
+    std::string i_pad(block_sz, '\0');
+    for (size_t i = 0; i < block_sz; ++i) {
+        o_pad[i] = static_cast<char>(k[i] ^ 0x5cu);
+        i_pad[i] = static_cast<char>(k[i] ^ 0x36u);
+    }
+    i_pad.append(data);
+    const auto inner = hash_raw_bytes(i_pad, alg);
+    o_pad.append(reinterpret_cast<const char*>(inner.data()), inner.size());
+    const auto mac = hash_raw_bytes(o_pad, alg);
+    return base64_encode(std::string_view(reinterpret_cast<const char*>(mac.data()), mac.size()));
+}
+
+AesResult aes_encrypt(std::string_view plain, std::string_view key_b64, std::string_view iv_b64, std::string_view mode) {
+    AesResult res;
+    const std::string key = normalize_aes_key(key_b64);
+    const std::string iv = normalize_aes_iv(iv_b64, true);
+    const std::string m = mode.empty() ? std::string("CBC") : upper_ascii(mode);
+    AesCtx ctx;
+    ctx.init(reinterpret_cast<const std::uint8_t*>(key.data()), key.size());
+    res.iv_b64 = base64_encode(iv);
+
+    if (m == "CTR" || m == "CFB" || m == "OFB") {
+        std::string out(plain.size(), '\0');
+        std::uint8_t state[16];
+        std::memcpy(state, iv.data(), 16);
+        std::uint8_t ks[16]{};
+        for (size_t i = 0; i < plain.size(); i += 16) {
+            ctx.encrypt_block(state, ks);
+            const size_t chunk = std::min<size_t>(16, plain.size() - i);
+            for (size_t j = 0; j < chunk; ++j) {
+                const std::uint8_t c = static_cast<std::uint8_t>(plain[i + j]) ^ ks[j];
+                out[i + j] = static_cast<char>(c);
+                if (m == "CFB") state[j] = c;
+            }
+            if (m == "OFB") std::memcpy(state, ks, 16);
+            if (m == "CTR") {
+                for (int k = 15; k >= 0; --k) { if (++state[k] != 0) break; }
+            }
+        }
+        res.data = base64_encode(out);
+        res.ok = true;
+        return res;
+    }
+
+    // CBC or ECB with PKCS#7 padding
+    std::vector<std::uint8_t> buf(plain.begin(), plain.end());
+    const std::uint8_t pad = static_cast<std::uint8_t>(16u - (buf.size() % 16u));
+    buf.insert(buf.end(), pad, pad);
+    std::string out(buf.size(), '\0');
+    std::uint8_t prev[16];
+    std::memcpy(prev, iv.data(), 16);
+    for (size_t i = 0; i < buf.size(); i += 16) {
+        std::uint8_t block[16];
+        for (int j = 0; j < 16; ++j) {
+            block[j] = (m == "ECB") ? buf[i + j] : (buf[i + j] ^ prev[j]);
+        }
+        std::uint8_t enc[16];
+        ctx.encrypt_block(block, enc);
+        std::memcpy(&out[i], enc, 16);
+        std::memcpy(prev, enc, 16);
+    }
+    res.data = base64_encode(out);
+    res.ok = true;
+    return res;
+}
+
+AesResult aes_decrypt(std::string_view cipher_b64, std::string_view key_b64, std::string_view iv_b64, std::string_view mode) {
+    AesResult res;
+    auto dec_opt = base64_decode(cipher_b64);
+    if (!dec_opt.has_value()) {
+        res.error = "Invalid base64 ciphertext";
+        return res;
+    }
+    const std::string& cipher = *dec_opt;
+    const std::string key = normalize_aes_key(key_b64);
+    const std::string iv = normalize_aes_iv(iv_b64, false);
+    const std::string m = mode.empty() ? std::string("CBC") : upper_ascii(mode);
+    AesCtx ctx;
+    ctx.init(reinterpret_cast<const std::uint8_t*>(key.data()), key.size());
+    res.iv_b64 = base64_encode(iv);
+
+    if (m == "CTR" || m == "CFB" || m == "OFB") {
+        std::string out(cipher.size(), '\0');
+        std::uint8_t state[16];
+        std::memcpy(state, iv.data(), 16);
+        std::uint8_t ks[16]{};
+        for (size_t i = 0; i < cipher.size(); i += 16) {
+            ctx.encrypt_block(state, ks);
+            const size_t chunk = std::min<size_t>(16, cipher.size() - i);
+            for (size_t j = 0; j < chunk; ++j) {
+                const std::uint8_t c = static_cast<std::uint8_t>(cipher[i + j]);
+                out[i + j] = static_cast<char>(c ^ ks[j]);
+                if (m == "CFB") state[j] = c;
+            }
+            if (m == "OFB") std::memcpy(state, ks, 16);
+            if (m == "CTR") {
+                for (int k = 15; k >= 0; --k) { if (++state[k] != 0) break; }
+            }
+        }
+        res.data = std::move(out);
+        res.ok = true;
+        return res;
+    }
+
+    if (cipher.empty() || (cipher.size() % 16) != 0) {
+        res.error = "Ciphertext length must be a non-zero multiple of 16";
+        return res;
+    }
+    std::vector<std::uint8_t> out(cipher.size(), 0);
+    std::uint8_t prev[16];
+    std::memcpy(prev, iv.data(), 16);
+    for (size_t i = 0; i < cipher.size(); i += 16) {
+        std::uint8_t block[16];
+        std::memcpy(block, &cipher[i], 16);
+        std::uint8_t dec_blk[16];
+        ctx.decrypt_block(block, dec_blk);
+        for (int j = 0; j < 16; ++j) {
+            out[i + j] = (m == "ECB") ? dec_blk[j] : (dec_blk[j] ^ prev[j]);
+        }
+        std::memcpy(prev, block, 16);
+    }
+    const std::uint8_t pad = out.back();
+    if (pad == 0 || pad > 16 || pad > out.size()) {
+        res.error = "Invalid PKCS7 padding";
+        return res;
+    }
+    for (size_t i = out.size() - pad; i < out.size(); ++i) {
+        if (out[i] != pad) {
+            res.error = "Invalid PKCS7 padding bytes";
+            return res;
+        }
+    }
+    res.data.assign(reinterpret_cast<const char*>(out.data()), out.size() - pad);
+    res.ok = true;
+    return res;
+}
+
 std::string random_bytes(size_t count) {
     const size_t n = std::min<size_t>(count, 4096u);
     std::string out(n, '\0');
@@ -706,6 +1020,11 @@ size_t RuntimeBroker::teleport_queue_count() const {
     return teleport_queue_.size();
 }
 
+void RuntimeBroker::clear_teleport_queue() {
+    std::lock_guard<std::mutex> lk(mu_);
+    teleport_queue_.clear();
+}
+
 void RuntimeBroker::log(std::string level, std::string text) {
     std::lock_guard<std::mutex> lk(mu_);
     const std::string line = "[" + level + "] " + text + "\n";
@@ -805,6 +1124,307 @@ UncCapabilityReport RuntimeBroker::capability_report(bool live_offsets_ready) co
         r.gated_missing_offsets = r.total_defined - r.wired_sandbox_fs_crypto_drawing;
     }
     return r;
+}
+
+namespace {
+struct MiniRegexMatch {
+    size_t start = 0;
+    size_t end = 0;
+    std::array<std::pair<size_t, size_t>, 10> caps{};
+    std::array<bool, 10> has_cap{};
+};
+
+struct MiniRegex {
+    std::string pat;
+    bool match_at(size_t p_idx, std::string_view txt, size_t t_idx,
+                  MiniRegexMatch& st, int next_cap, size_t* out_end,
+                  int depth = 0) const {
+        if (depth > 256) return false;
+        while (p_idx < pat.size()) {
+            // Check alternation at top-level or group: handled via split on '|' outside parens/brackets in helper
+            if (pat[p_idx] == '^') {
+                if (t_idx != 0) return false;
+                ++p_idx;
+                continue;
+            }
+            if (pat[p_idx] == '$') {
+                if (t_idx != txt.size()) return false;
+                ++p_idx;
+                continue;
+            }
+            if (pat[p_idx] == '(') {
+                // find matching ')'
+                int d = 1;
+                size_t q = p_idx + 1;
+                bool in_cc = false;
+                while (q < pat.size() && d > 0) {
+                    if (pat[q] == '\\' && q + 1 < pat.size()) { q += 2; continue; }
+                    if (pat[q] == '[') in_cc = true;
+                    else if (pat[q] == ']') in_cc = false;
+                    else if (!in_cc && pat[q] == '(') ++d;
+                    else if (!in_cc && pat[q] == ')') --d;
+                    if (d > 0) ++q;
+                }
+                if (d != 0) return false;
+                const int cap_id = (next_cap < 10) ? next_cap : -1;
+                const std::string sub = pat.substr(p_idx + 1, q - p_idx - 1);
+                size_t after_q = q + 1;
+                char quant = '\0';
+                if (after_q < pat.size() && (pat[after_q] == '*' || pat[after_q] == '+' || pat[after_q] == '?')) {
+                    quant = pat[after_q++];
+                }
+                auto match_group_once = [&](size_t cur_t, size_t& end_t, MiniRegexMatch& cur_st) -> bool {
+                    MiniRegex sub_re{sub};
+                    size_t sub_end = cur_t;
+                    if (!sub_re.match_alts(txt, cur_t, cur_st, next_cap + 1, &sub_end, depth + 1)) return false;
+                    if (cap_id >= 1 && cap_id < 10) {
+                        cur_st.has_cap[cap_id] = true;
+                        cur_st.caps[cap_id] = {cur_t, sub_end};
+                    }
+                    end_t = sub_end;
+                    return true;
+                };
+                if (quant == '\0') {
+                    size_t end_t = t_idx;
+                    if (!match_group_once(t_idx, end_t, st)) return false;
+                    return match_at(after_q, txt, end_t, st, next_cap + 1, out_end, depth + 1);
+                }
+                if (quant == '?') {
+                    MiniRegexMatch tmp = st;
+                    size_t end_t = t_idx;
+                    if (match_group_once(t_idx, end_t, tmp) &&
+                        match_at(after_q, txt, end_t, tmp, next_cap + 1, out_end, depth + 1)) {
+                        st = tmp;
+                        return true;
+                    }
+                    return match_at(after_q, txt, t_idx, st, next_cap + 1, out_end, depth + 1);
+                }
+                // '*' or '+'
+                std::vector<std::pair<size_t, MiniRegexMatch>> states;
+                size_t cur = t_idx;
+                MiniRegexMatch cur_st = st;
+                if (quant == '*') states.push_back({cur, cur_st});
+                for (int rep = 0; rep < 256; ++rep) {
+                    size_t nxt = cur;
+                    MiniRegexMatch nxt_st = cur_st;
+                    if (!match_group_once(cur, nxt, nxt_st)) break;
+                    states.push_back({nxt, nxt_st});
+                    if (nxt == cur) break;
+                    cur = nxt;
+                    cur_st = nxt_st;
+                }
+                for (size_t k = states.size(); k-- > 0;) {
+                    MiniRegexMatch try_st = states[k].second;
+                    if (match_at(after_q, txt, states[k].first, try_st, next_cap + 1, out_end, depth + 1)) {
+                        st = try_st;
+                        return true;
+                    }
+                }
+                return false;
+            }
+
+            // Single atom
+            size_t atom_end = p_idx + 1;
+            if (pat[p_idx] == '\\' && p_idx + 1 < pat.size()) {
+                atom_end = p_idx + 2;
+            } else if (pat[p_idx] == '[') {
+                size_t q = p_idx + 1;
+                if (q < pat.size() && pat[q] == '^') ++q;
+                while (q < pat.size() && pat[q] != ']') {
+                    if (pat[q] == '\\' && q + 1 < pat.size()) q += 2;
+                    else ++q;
+                }
+                atom_end = (q < pat.size()) ? (q + 1) : pat.size();
+            }
+
+            auto match_atom = [&](char ch) -> bool {
+                const char c0 = pat[p_idx];
+                if (c0 == '.') return ch != '\n';
+                if (c0 == '\\' && p_idx + 1 < pat.size()) {
+                    const char esc = pat[p_idx + 1];
+                    const unsigned char uc = static_cast<unsigned char>(ch);
+                    if (esc == 'd') return std::isdigit(uc) != 0;
+                    if (esc == 'D') return std::isdigit(uc) == 0;
+                    if (esc == 'w') return std::isalnum(uc) != 0 || ch == '_';
+                    if (esc == 'W') return !(std::isalnum(uc) != 0 || ch == '_');
+                    if (esc == 's') return std::isspace(uc) != 0;
+                    if (esc == 'S') return std::isspace(uc) == 0;
+                    return ch == esc;
+                }
+                if (c0 == '[') {
+                    size_t i = p_idx + 1;
+                    bool neg = false;
+                    if (i < atom_end - 1 && pat[i] == '^') { neg = true; ++i; }
+                    bool hit = false;
+                    while (i + 1 <= atom_end - 1) {
+                        if (pat[i] == '\\' && i + 1 < atom_end - 1) {
+                            char esc = pat[i + 1];
+                            if (esc == 'd' && std::isdigit(static_cast<unsigned char>(ch))) hit = true;
+                            else if (esc == 'w' && (std::isalnum(static_cast<unsigned char>(ch)) || ch == '_')) hit = true;
+                            else if (esc == 's' && std::isspace(static_cast<unsigned char>(ch))) hit = true;
+                            else if (ch == esc) hit = true;
+                            i += 2;
+                        } else if (i + 2 < atom_end - 1 && pat[i + 1] == '-') {
+                            if (static_cast<unsigned char>(ch) >= static_cast<unsigned char>(pat[i]) &&
+                                static_cast<unsigned char>(ch) <= static_cast<unsigned char>(pat[i + 2])) hit = true;
+                            i += 3;
+                        } else {
+                            if (ch == pat[i]) hit = true;
+                            ++i;
+                        }
+                    }
+                    return neg ? !hit : hit;
+                }
+                return ch == c0;
+            };
+
+            char quant = '\0';
+            if (atom_end < pat.size() && (pat[atom_end] == '*' || pat[atom_end] == '+' || pat[atom_end] == '?')) {
+                quant = pat[atom_end++];
+            }
+
+            if (quant == '\0') {
+                if (t_idx >= txt.size() || !match_atom(txt[t_idx])) return false;
+                ++t_idx;
+                p_idx = atom_end;
+                continue;
+            }
+            if (quant == '?') {
+                if (t_idx < txt.size() && match_atom(txt[t_idx])) {
+                    MiniRegexMatch tmp = st;
+                    if (match_at(atom_end, txt, t_idx + 1, tmp, next_cap, out_end, depth + 1)) {
+                        st = tmp;
+                        return true;
+                    }
+                }
+                return match_at(atom_end, txt, t_idx, st, next_cap, out_end, depth + 1);
+            }
+            const size_t min_rep = (quant == '+') ? 1u : 0u;
+            size_t max_t = t_idx;
+            while (max_t < txt.size() && match_atom(txt[max_t])) ++max_t;
+            if (max_t - t_idx < min_rep) return false;
+            for (size_t k = max_t;; --k) {
+                if (k - t_idx < min_rep) break;
+                MiniRegexMatch tmp = st;
+                if (match_at(atom_end, txt, k, tmp, next_cap, out_end, depth + 1)) {
+                    st = tmp;
+                    return true;
+                }
+                if (k == t_idx) break;
+            }
+            return false;
+        }
+        *out_end = t_idx;
+        return true;
+    }
+
+    bool match_alts(std::string_view txt, size_t t_idx, MiniRegexMatch& st,
+                    int next_cap, size_t* out_end, int depth = 0) const {
+        // Split pat at top-level '|'
+        int d = 0;
+        bool in_cc = false;
+        size_t start = 0;
+        for (size_t i = 0; i <= pat.size(); ++i) {
+            if (i < pat.size() && pat[i] == '\\') { ++i; continue; }
+            if (i < pat.size()) {
+                if (pat[i] == '[') in_cc = true;
+                else if (pat[i] == ']') in_cc = false;
+                else if (!in_cc && pat[i] == '(') ++d;
+                else if (!in_cc && pat[i] == ')' && d > 0) --d;
+            }
+            if (i == pat.size() || (!in_cc && d == 0 && pat[i] == '|')) {
+                MiniRegex branch{pat.substr(start, i - start)};
+                MiniRegexMatch tmp = st;
+                if (branch.match_at(0, txt, t_idx, tmp, next_cap, out_end, depth + 1)) {
+                    st = tmp;
+                    return true;
+                }
+                start = i + 1;
+            }
+        }
+        return false;
+    }
+
+    bool search(std::string_view txt, size_t start_pos, MiniRegexMatch& out) const {
+        for (size_t i = start_pos; i <= txt.size(); ++i) {
+            MiniRegexMatch m{};
+            m.start = i;
+            size_t end_pos = i;
+            if (match_alts(txt, i, m, 1, &end_pos)) {
+                m.end = end_pos;
+                out = m;
+                return true;
+            }
+        }
+        return false;
+    }
+};
+}  // namespace
+
+std::string regex_escape(std::string_view pattern) {
+    static constexpr std::string_view kMeta = "\\^$.|?*+()[]{}";
+    std::string out;
+    out.reserve(pattern.size() * 2);
+    for (char c : pattern) {
+        if (kMeta.find(c) != std::string_view::npos) out.push_back('\\');
+        out.push_back(c);
+    }
+    return out;
+}
+
+std::optional<std::string> regex_match_first(std::string_view pattern, std::string_view text, std::string*) {
+    MiniRegex re{std::string(pattern)};
+    MiniRegexMatch m;
+    if (re.search(text, 0, m)) {
+        return std::string(text.substr(m.start, m.end - m.start));
+    }
+    return std::nullopt;
+}
+
+std::vector<std::string> regex_match_many(std::string_view pattern, std::string_view text, std::string*) {
+    std::vector<std::string> out;
+    MiniRegex re{std::string(pattern)};
+    size_t pos = 0;
+    while (pos <= text.size()) {
+        MiniRegexMatch m;
+        if (!re.search(text, pos, m)) break;
+        out.emplace_back(text.substr(m.start, m.end - m.start));
+        pos = (m.end > m.start) ? m.end : (m.end + 1);
+        if (out.size() >= 4096) break;
+    }
+    return out;
+}
+
+std::optional<std::string> regex_replace(std::string_view pattern, std::string_view text, std::string_view replacement, std::string*) {
+    MiniRegex re{std::string(pattern)};
+    std::string out;
+    size_t pos = 0;
+    while (pos <= text.size()) {
+        MiniRegexMatch m;
+        if (!re.search(text, pos, m)) {
+            out.append(text.substr(pos));
+            break;
+        }
+        out.append(text.substr(pos, m.start - pos));
+        for (size_t i = 0; i < replacement.size(); ++i) {
+            if (replacement[i] == '$' && i + 1 < replacement.size() &&
+                replacement[i + 1] >= '0' && replacement[i + 1] <= '9') {
+                const int gid = replacement[i + 1] - '0';
+                if (gid == 0) out.append(text.substr(m.start, m.end - m.start));
+                else if (m.has_cap[gid]) out.append(text.substr(m.caps[gid].first, m.caps[gid].second - m.caps[gid].first));
+                ++i;
+            } else {
+                out.push_back(replacement[i]);
+            }
+        }
+        if (m.end == pos) {
+            if (pos < text.size()) out.push_back(text[pos]);
+            pos = m.end + 1;
+        } else {
+            pos = m.end;
+        }
+    }
+    return out;
 }
 
 }  // namespace ephs::unc

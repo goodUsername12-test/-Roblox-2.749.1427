@@ -795,6 +795,9 @@ int unc_getgenv(void* L) {
 }
 
 int unc_getrenv(void* L) {
+    g_lua.lua_getfield(L, kLuaRegistryIndex, "_EPHS_RENV");
+    if (g_lua.lua_type(L, -1) == kLuaTTable) return 1;
+    g_lua.lua_settop(L, -2);
     g_lua.lua_pushvalue(L, kLuaGlobalsIndex);
     return 1;
 }
@@ -1075,11 +1078,17 @@ int unc_gethui(void* L) {
 }
 
 int unc_readfile(void* L) {
-    if (!g_broker) { g_lua.lua_pushnil(L); return 1; }
+    if (!g_broker) {
+        g_lua.lua_pushstring(L, "filesystem broker unavailable");
+        if (g_lua.lua_error) g_lua.lua_error(L);
+        return 0;
+    }
     std::string content, err;
     if (!g_broker->fs().read_file(read_lua_str(L, 1), content, &err)) {
-        g_lua.lua_pushnil(L);
-        return 1;
+        if (err.empty()) err = "file does not exist";
+        g_lua.lua_pushlstring(L, err.data(), err.size());
+        if (g_lua.lua_error) g_lua.lua_error(L);
+        return 0;
     }
     g_lua.lua_pushlstring(L, content.data(), content.size());
     return 1;
@@ -1185,8 +1194,42 @@ int unc_sha256_hash(void* L) {
 
 
 
-int unc_xor_cipher(void* L) {
-    std::string out = unc::xor_stream_cipher(read_lua_str(L, 1), read_lua_str(L, 2));
+int unc_aes_encrypt(void* L) {
+    std::string plain = read_lua_str(L, 1);
+    std::string key = read_lua_str(L, 2);
+    std::string iv = (g_lua.lua_gettop(L) >= 3 && g_lua.lua_type(L, 3) == kLuaTString) ? read_lua_str(L, 3) : "";
+    std::string mode = (g_lua.lua_gettop(L) >= 4 && g_lua.lua_type(L, 4) == kLuaTString) ? read_lua_str(L, 4) : "CBC";
+    auto res = unc::aes_encrypt(plain, key, iv, mode);
+    if (!res.ok) {
+        g_lua.lua_pushlstring(L, res.error.data(), res.error.size());
+        if (g_lua.lua_error) g_lua.lua_error(L);
+        return 0;
+    }
+    g_lua.lua_pushlstring(L, res.data.data(), res.data.size());
+    g_lua.lua_pushlstring(L, res.iv_b64.data(), res.iv_b64.size());
+    return 2;
+}
+
+int unc_aes_decrypt(void* L) {
+    std::string cipher = read_lua_str(L, 1);
+    std::string key = read_lua_str(L, 2);
+    std::string iv = (g_lua.lua_gettop(L) >= 3 && g_lua.lua_type(L, 3) == kLuaTString) ? read_lua_str(L, 3) : "";
+    std::string mode = (g_lua.lua_gettop(L) >= 4 && g_lua.lua_type(L, 4) == kLuaTString) ? read_lua_str(L, 4) : "CBC";
+    auto res = unc::aes_decrypt(cipher, key, iv, mode);
+    if (!res.ok) {
+        g_lua.lua_pushlstring(L, res.error.data(), res.error.size());
+        if (g_lua.lua_error) g_lua.lua_error(L);
+        return 0;
+    }
+    g_lua.lua_pushlstring(L, res.data.data(), res.data.size());
+    return 1;
+}
+
+int unc_crypt_hmac(void* L) {
+    std::string key = read_lua_str(L, 1);
+    std::string data = read_lua_str(L, 2);
+    std::string alg = (g_lua.lua_gettop(L) >= 3 && g_lua.lua_type(L, 3) == kLuaTString) ? read_lua_str(L, 3) : "sha256";
+    std::string out = unc::hmac_b64(key, data, alg);
     g_lua.lua_pushlstring(L, out.data(), out.size());
     return 1;
 }
@@ -1221,8 +1264,78 @@ int unc_crypt_genbytes(void* L) {
     bool ok = false;
     double n = read_lua_number(L, 1, &ok);
     std::size_t cnt = (ok && n > 0.0 && n <= 4096.0) ? static_cast<std::size_t>(n) : 16u;
+    std::string b64 = unc::base64_encode(unc::random_bytes(cnt));
+    g_lua.lua_pushlstring(L, b64.data(), b64.size());
+    return 1;
+}
+
+int unc_crypt_random(void* L) {
+    bool ok = false;
+    double n = read_lua_number(L, 1, &ok);
+    std::size_t cnt = (ok && n > 0.0 && n <= 4096.0) ? static_cast<std::size_t>(n) : 16u;
     std::string raw = unc::random_bytes(cnt);
     g_lua.lua_pushlstring(L, raw.data(), raw.size());
+    return 1;
+}
+
+int unc_gethwid(void* L) {
+    const std::string seed = g_broker ? g_broker->fs().root().string() : std::string("ephs-default");
+    const std::string h = unc::sha256_hex("ephs-hwid:" + seed);
+    g_lua.lua_pushlstring(L, h.data(), h.size());
+    return 1;
+}
+
+int unc_clearteleportqueue(void*) {
+    if (g_broker) g_broker->clear_teleport_queue();
+    return 0;
+}
+
+int unc_regex_escape(void* L) {
+    std::string esc = unc::regex_escape(read_lua_str(L, 1));
+    g_lua.lua_pushlstring(L, esc.data(), esc.size());
+    return 1;
+}
+
+int unc_regex_match_first(void* L) {
+    std::string err;
+    auto m = unc::regex_match_first(read_lua_str(L, 1), read_lua_str(L, 2), &err);
+    if (!err.empty()) {
+        g_lua.lua_pushlstring(L, err.data(), err.size());
+        if (g_lua.lua_error) g_lua.lua_error(L);
+        return 0;
+    }
+    if (!m.has_value()) { g_lua.lua_pushnil(L); return 1; }
+    g_lua.lua_pushlstring(L, m->data(), m->size());
+    return 1;
+}
+
+int unc_regex_match_many(void* L) {
+    std::string err;
+    auto items = unc::regex_match_many(read_lua_str(L, 1), read_lua_str(L, 2), &err);
+    if (!err.empty()) {
+        g_lua.lua_pushlstring(L, err.data(), err.size());
+        if (g_lua.lua_error) g_lua.lua_error(L);
+        return 0;
+    }
+    g_lua.lua_createtable(L, static_cast<int>(items.size()), 0);
+    for (std::size_t i = 0; i < items.size(); ++i) {
+        g_lua.lua_pushnumber(L, static_cast<double>(i + 1));
+        g_lua.lua_pushlstring(L, items[i].data(), items[i].size());
+        g_lua.lua_settable(L, -3);
+    }
+    return 1;
+}
+
+int unc_regex_replace(void* L) {
+    std::string err;
+    auto out = unc::regex_replace(read_lua_str(L, 1), read_lua_str(L, 2), read_lua_str(L, 3), &err);
+    if (!out.has_value()) {
+        if (err.empty()) err = "regex replace failed";
+        g_lua.lua_pushlstring(L, err.data(), err.size());
+        if (g_lua.lua_error) g_lua.lua_error(L);
+        return 0;
+    }
+    g_lua.lua_pushlstring(L, out->data(), out->size());
     return 1;
 }
 
@@ -1277,17 +1390,33 @@ int unc_http_request(void* L) {
     g_lua.lua_settop(L, -2);
     if (body.empty()) { g_lua.lua_getfield(L, 1, "body"); body = read_lua_str(L, -1); g_lua.lua_settop(L, -2); }
     std::vector<std::pair<std::string, std::string>> headers;
-    g_lua.lua_getfield(L, 1, "Headers");
-    if (g_lua.lua_type(L, -1) != kLuaTTable) { g_lua.lua_settop(L, -2); g_lua.lua_getfield(L, 1, "headers"); }
-    if (g_lua.lua_type(L, -1) == kLuaTTable) {
-        static constexpr const char* kCommonHdrs[] = {"User-Agent", "user-agent", "Content-Type", "content-type", "Accept", "accept", "Authorization", "authorization", "Cookie", "cookie", "Referer", "referer", "Origin", "origin", "X-Requested-With", "X-CSRF-Token", "x-csrf-token", "Roblox-Id", "X-Roblox-Id", "Cache-Control", "Pragma", "If-None-Match"};
-        for (const char* hk : kCommonHdrs) {
-            g_lua.lua_getfield(L, -1, hk);
-            if (g_lua.lua_type(L, -1) == kLuaTString) headers.emplace_back(hk, read_lua_str(L, -1));
-            g_lua.lua_settop(L, -2);
+    g_lua.lua_getfield(L, 1, "__hdr_blob");
+    if (g_lua.lua_type(L, -1) == kLuaTString) {
+        std::string blob = read_lua_str(L, -1);
+        std::size_t pos = 0;
+        while (pos < blob.size()) {
+            const std::size_t sep1 = blob.find('\n', pos);
+            if (sep1 == std::string::npos) break;
+            const std::size_t sep2 = blob.find('\n', sep1 + 1);
+            if (sep2 == std::string::npos) break;
+            headers.emplace_back(blob.substr(pos, sep1 - pos), blob.substr(sep1 + 1, sep2 - sep1 - 1));
+            pos = sep2 + 1;
         }
     }
     g_lua.lua_settop(L, -2);
+    if (headers.empty()) {
+        g_lua.lua_getfield(L, 1, "Headers");
+        if (g_lua.lua_type(L, -1) != kLuaTTable) { g_lua.lua_settop(L, -2); g_lua.lua_getfield(L, 1, "headers"); }
+        if (g_lua.lua_type(L, -1) == kLuaTTable) {
+            static constexpr const char* kCommonHdrs[] = {"User-Agent", "user-agent", "Content-Type", "content-type", "Accept", "accept", "Authorization", "authorization", "Cookie", "cookie", "Referer", "referer", "Origin", "origin", "X-Requested-With", "X-CSRF-Token", "x-csrf-token", "Roblox-Id", "X-Roblox-Id", "Cache-Control", "Pragma", "If-None-Match"};
+            for (const char* hk : kCommonHdrs) {
+                g_lua.lua_getfield(L, -1, hk);
+                if (g_lua.lua_type(L, -1) == kLuaTString) headers.emplace_back(hk, read_lua_str(L, -1));
+                g_lua.lua_settop(L, -2);
+            }
+        }
+        g_lua.lua_settop(L, -2);
+    }
     const auto resp = android::http_request_sync(method, url, headers, body);
     g_lua.lua_createtable(L, 0, 5);
     g_lua.lua_pushboolean(L, resp.success ? 1 : 0); g_lua.lua_setfield(L, -2, "Success");
@@ -1665,6 +1794,75 @@ int unc_islclosure(void* L) {
     void* cl = get_closure_ptr(L, 1);
     const bool is_l = cl && (*reinterpret_cast<const std::uint8_t*>(reinterpret_cast<std::uintptr_t>(cl) + config::kClosureIsCOffset) == 0u);
     g_lua.lua_pushboolean(L, is_l ? 1 : 0);
+    return 1;
+}
+
+int unc_isnewcclosure(void* L) {
+    void* cl = get_closure_ptr(L, 1);
+    bool res = false;
+    if (cl && *reinterpret_cast<const std::uint8_t*>(reinterpret_cast<std::uintptr_t>(cl) + config::kClosureIsCOffset) != 0u) {
+        const auto fn_addr = *reinterpret_cast<const std::uintptr_t*>(
+            reinterpret_cast<std::uintptr_t>(cl) + config::kCClosureFuncOffset);
+        res = (fn_addr == reinterpret_cast<std::uintptr_t>(&unc_newcclosure_trampoline));
+    }
+    g_lua.lua_pushboolean(L, res ? 1 : 0);
+    return 1;
+}
+
+int unc_getfunctionhash(void* L) {
+    void* cl = get_closure_ptr(L, 1);
+    if (!cl || *reinterpret_cast<const std::uint8_t*>(reinterpret_cast<std::uintptr_t>(cl) + config::kClosureIsCOffset) != 0u) {
+        g_lua.lua_pushstring(L, "getfunctionhash requires a Luau closure");
+        if (g_lua.lua_error) g_lua.lua_error(L);
+        return 0;
+    }
+    void* proto = *reinterpret_cast<void**>(reinterpret_cast<std::uintptr_t>(cl) + config::kLClosureProtoOffset);
+    if (!stealth::is_readable_memory(proto, 0xd0)) {
+        g_lua.lua_pushstring(L, "unreadable closure proto");
+        if (g_lua.lua_error) g_lua.lua_error(L);
+        return 0;
+    }
+    const auto p_addr = reinterpret_cast<std::uintptr_t>(proto);
+    std::string buf;
+    const auto nup = *reinterpret_cast<const std::uint8_t*>(reinterpret_cast<std::uintptr_t>(cl) + config::kClosureNupvaluesOffset);
+    const std::int32_t sizek = *reinterpret_cast<const std::int32_t*>(p_addr + config::kProtoSizeKOffset);
+    const std::int32_t sizep = *reinterpret_cast<const std::int32_t*>(p_addr + config::kProtoSizePOffset);
+    const std::int32_t bc_id = *reinterpret_cast<const std::int32_t*>(p_addr + config::kProtoBytecodeIdOffset);
+    buf.append(reinterpret_cast<const char*>(&nup), 1);
+    buf.append(reinterpret_cast<const char*>(&sizek), 4);
+    buf.append(reinterpret_cast<const char*>(&sizep), 4);
+    buf.append(reinterpret_cast<const char*>(&bc_id), 4);
+    const auto karr = *reinterpret_cast<const std::uintptr_t*>(p_addr + config::kProtoKOffset);
+    if (sizek > 0 && sizek <= 65536 && karr) {
+        for (std::int32_t i = 0; i < sizek; ++i) {
+            const void* tv = reinterpret_cast<const void*>(karr + static_cast<std::uintptr_t>(i) * 16u);
+            if (!stealth::is_readable_memory(tv, 16)) break;
+            const int tt = *reinterpret_cast<const int*>(reinterpret_cast<std::uintptr_t>(tv) + 0x0c);
+            buf.append(reinterpret_cast<const char*>(&tt), 4);
+            if (tt == kLuaTString) {
+                const void* ts = *reinterpret_cast<const void* const*>(tv);
+                if (stealth::is_readable_memory(ts, config::kTStringDataOffset + 1)) {
+                    const auto tsa = reinterpret_cast<std::uintptr_t>(ts);
+                    const auto slen = *reinterpret_cast<const std::uint32_t*>(tsa + config::kTStringLenOffset);
+                    if (slen <= 65536u && stealth::is_readable_range(reinterpret_cast<const void*>(tsa + config::kTStringDataOffset), slen)) {
+                        buf.append(reinterpret_cast<const char*>(&slen), 4);
+                        buf.append(reinterpret_cast<const char*>(tsa + config::kTStringDataOffset), slen);
+                    }
+                }
+            } else if (tt == kLuaTNumber || tt == kLuaTBoolean) {
+                buf.append(reinterpret_cast<const char*>(tv), 8);
+            }
+        }
+    }
+    const std::string hash = unc::sha384_hex(buf);
+    g_lua.lua_pushlstring(L, hash.data(), hash.size());
+    return 1;
+}
+
+int unc_sha384_hash(void* L) {
+    std::string data = read_lua_str(L, 1);
+    std::string h = unc::sha384_hex(data);
+    g_lua.lua_pushlstring(L, h.data(), h.size());
     return 1;
 }
 
@@ -2334,7 +2532,16 @@ void register_unc_environment(void* L) {
     register_genv_fn(L, "__ephs_console_push", &unc_console_push);
     register_genv_fn(L, "iscclosure", &unc_iscclosure);
     register_genv_fn(L, "islclosure", &unc_islclosure);
+    register_genv_fn(L, "isnewcclosure", &unc_isnewcclosure);
+    register_genv_fn(L, "getfunctionhash", &unc_getfunctionhash);
+    register_genv_fn(L, "__ephs_sha384", &unc_sha384_hash);
     register_genv_fn(L, "__ephs_isexecutorclosure", &unc_isexecutorclosure);
+    register_genv_fn(L, "gethwid", &unc_gethwid);
+    register_genv_fn(L, "clearteleportqueue", &unc_clearteleportqueue);
+    register_genv_fn(L, "__ephs_re_escape", &unc_regex_escape);
+    register_genv_fn(L, "__ephs_re_match", &unc_regex_match_first);
+    register_genv_fn(L, "__ephs_re_match_many", &unc_regex_match_many);
+    register_genv_fn(L, "__ephs_re_replace", &unc_regex_replace);
     register_genv_fn(L, "getclipboard", &unc_getclipboard);
     register_genv_fn(L, "queue_on_teleport", &unc_queue_on_teleport);
     register_genv_fn(L, "queueonteleport", &unc_queue_on_teleport);
@@ -2375,12 +2582,16 @@ void register_unc_environment(void* L) {
     g_lua.lua_setfield(L, -2, "base64decode");
     g_lua.lua_pushcclosurek(L, &unc_sha256_hash, "crypt.hash", 0, nullptr);
     g_lua.lua_setfield(L, -2, "hash");
-    g_lua.lua_pushcclosurek(L, &unc_xor_cipher, "crypt.encrypt", 0, nullptr);
+    g_lua.lua_pushcclosurek(L, &unc_aes_encrypt, "crypt.encrypt", 0, nullptr);
     g_lua.lua_setfield(L, -2, "encrypt");
-    g_lua.lua_pushcclosurek(L, &unc_xor_cipher, "crypt.decrypt", 0, nullptr);
+    g_lua.lua_pushcclosurek(L, &unc_aes_decrypt, "crypt.decrypt", 0, nullptr);
     g_lua.lua_setfield(L, -2, "decrypt");
+    g_lua.lua_pushcclosurek(L, &unc_crypt_hmac, "crypt.hmac", 0, nullptr);
+    g_lua.lua_setfield(L, -2, "hmac");
     g_lua.lua_pushcclosurek(L, &unc_crypt_genbytes, "crypt.generatebytes", 0, nullptr);
     g_lua.lua_setfield(L, -2, "generatebytes");
+    g_lua.lua_pushcclosurek(L, &unc_crypt_random, "crypt.random", 0, nullptr);
+    g_lua.lua_setfield(L, -2, "random");
     g_lua.lua_pushcclosurek(L, &unc_crypt_genkey, "crypt.generatekey", 0, nullptr);
     g_lua.lua_setfield(L, -2, "generatekey");
     g_lua.lua_createtable(L, 0, 2);
@@ -2422,6 +2633,13 @@ int unc_register_entry(void* L) {
             }
         }
     }
+    g_lua.lua_getfield(L, kLuaRegistryIndex, "_EPHS_RENV");
+    const bool has_renv = (g_lua.lua_type(L, -1) == kLuaTTable);
+    g_lua.lua_settop(L, -2);
+    if (!has_renv) {
+        g_lua.lua_pushvalue(L, kLuaGlobalsIndex);
+        g_lua.lua_setfield(L, kLuaRegistryIndex, "_EPHS_RENV");
+    }
     register_unc_environment(L);
     if (reg_tbl) *reinterpret_cast<std::uint8_t*>(reg_tbl + config::kTableReadOnlyOffset) = reg_ro;
     return 0;
@@ -2450,16 +2668,25 @@ local function fmt_args(...)
 end
 
 local ls_hooked = false
-local orig_print = renv.print
-local orig_warn = renv.warn
-genv.print = function(...)
-    if not ls_hooked and push_con then pcall(push_con, "RBX", fmt_args(...)) end
-    if orig_print then return orig_print(...) end
-end
-genv.warn = function(...)
-    if not ls_hooked and push_con then pcall(push_con, "RBX-W", fmt_args(...)) end
-    if orig_warn then return orig_warn(...) end
-end
+pcall(function()
+    local LogService = game:GetService("LogService")
+    if push_con and LogService then
+        local hist = LogService:GetLogHistory()
+        local start = math.max(1, #hist - 8)
+        for i = start, #hist do
+            local e = hist[i]
+            local lv = (e.messageType == Enum.MessageType.MessageError) and "RBX-E"
+                or ((e.messageType == Enum.MessageType.MessageWarning) and "RBX-W" or "RBX")
+            push_con(lv, tostring(e.message))
+        end
+        ls_hooked = true
+        LogService.MessageOut:Connect(function(msg, mtype)
+            local lv = (mtype == Enum.MessageType.MessageError) and "RBX-E"
+                or ((mtype == Enum.MessageType.MessageWarning) and "RBX-W" or "RBX")
+            push_con(lv, tostring(msg))
+        end)
+    end
+end)
 
 local exec_closures = setmetatable({}, { __mode = "k" })
 local function mark_exec(fn)
@@ -2516,8 +2743,14 @@ genv.loadstring = function(src, ch)
     return f, e
 end
 
-genv.make_writeable = function(t) genv.setreadonly(t, false) end
-genv.make_readonly = function(t) genv.setreadonly(t, true) end
+genv.make_writeable = function(t) genv.setreadonly(t, false); return t end
+genv.make_readonly = function(t) genv.setreadonly(t, true); return t end
+genv.makewritable = genv.make_writeable
+genv.makereadonly = genv.make_readonly
+genv.newlclosure = function(fn)
+    assert(type(fn) == "function", "newlclosure expects a function")
+    return mark_exec(function(...) return fn(...) end)
+end
 genv.hookmetamethod = function(obj, mm, hook)
     local mt = genv.getrawmetatable(obj)
     if type(mt) ~= "table" then return nil end
@@ -2571,6 +2804,8 @@ local function do_http_get(url)
     error("HttpGet failed (" .. tostring(type(r) == "table" and r.StatusCode or 0) .. ") for " .. url)
 end
 genv.HttpGet = function(_, url) return do_http_get(url) end
+genv.httpget = function(url) return do_http_get(url) end
+genv.getsynasset = genv.getcustomasset
 pcall(function()
     local old_nc
     old_nc = genv.hookmetamethod(game, "__namecall", function(self, ...)
@@ -2598,9 +2833,33 @@ genv.cache = {
     replace = function(a, b) invalidated[a] = b end,
 }
 
+local tracked_instances = setmetatable({}, { __mode = "k" })
+if renv.Instance and type(renv.Instance.new) == "function" then
+    local real_inst_new = renv.Instance.new
+    genv.Instance = setmetatable({
+        new = genv.newcclosure(function(cls, parent)
+            local obj = real_inst_new(cls, parent)
+            if obj ~= nil then tracked_instances[obj] = true end
+            return obj
+        end)
+    }, { __index = renv.Instance })
+end
 genv.getinstances = function()
+    local out, seen = {}, {}
     local ok, list = pcall(function() return game:GetDescendants() end)
-    return ok and list or {}
+    if ok and type(list) == "table" then
+        for _, inst in ipairs(list) do
+            seen[inst] = true
+            table.insert(out, inst)
+        end
+    end
+    for inst in pairs(tracked_instances) do
+        if not seen[inst] then
+            seen[inst] = true
+            table.insert(out, inst)
+        end
+    end
+    return out
 end
 genv.getnilinstances = function() return {} end
 genv.getscripts = function()
@@ -2633,23 +2892,46 @@ genv.getmenv = function(m) return renv end
 
 genv.fireclickdetector = function(cd, dist)
     pcall(function()
-        if cd and cd.MouseClick then cd.MouseClick:Fire(game:GetService("Players").LocalPlayer, dist or 0) end
+        if not cd then return end
+        local lp = game:GetService("Players").LocalPlayer
+        if cd.MouseHoverEnter then genv.firesignal(cd.MouseHoverEnter, lp) end
+        if cd.MouseClick then genv.firesignal(cd.MouseClick, lp, dist or 0) end
     end)
 end
 genv.fireproximityprompt = function(pp)
     pcall(function()
-        if pp then pp:InputHoldBegin(); task.wait(); pp:InputHoldEnd() end
+        if not pp then return end
+        local lp = game:GetService("Players").LocalPlayer
+        if pp.PromptButtonHoldBegan then genv.firesignal(pp.PromptButtonHoldBegan, lp) end
+        pcall(function() pp:InputHoldBegin() end)
+        if pp.Triggered then genv.firesignal(pp.Triggered, lp) end
+        pcall(function() pp:InputHoldEnd() end)
+        if pp.PromptButtonHoldEnded then genv.firesignal(pp.PromptButtonHoldEnded, lp) end
     end)
 end
 genv.firetouchinterest = function(part, toucher, toggle)
     pcall(function()
-        if not part or not toucher then return end
-        if toggle == 0 then
-            if genv.firesignal and part.Touched then genv.firesignal(part.Touched, toucher) end
-        elseif toggle == 1 then
-            if genv.firesignal and part.TouchEnded then genv.firesignal(part.TouchEnded, toucher) end
+        if not part or not toucher or not genv.firesignal then return end
+        local is_begin = (toggle == 0 or toggle == true)
+        local is_end = (toggle == 1 or toggle == false)
+        if is_begin then
+            if part.Touched then genv.firesignal(part.Touched, toucher) end
+            if toucher.Touched then genv.firesignal(toucher.Touched, part) end
+        elseif is_end then
+            if part.TouchEnded then genv.firesignal(part.TouchEnded, toucher) end
+            if toucher.TouchEnded then genv.firesignal(toucher.TouchEnded, part) end
         end
     end)
+end
+genv.getproximitypromptduration = function(pp)
+    return pp.HoldDuration
+end
+genv.setproximitypromptduration = function(pp, dur)
+    pp.HoldDuration = tonumber(dur) or 0
+end
+genv.getsimulationradius = function()
+    local lp = game:GetService("Players").LocalPlayer
+    return lp and lp.SimulationRadius or 0
 end
 genv.setsimulationradius = function(rad, max_rad)
     pcall(function()
@@ -2669,8 +2951,28 @@ end
 local native_req = genv.request
 genv.request = function(opts)
     if type(opts) ~= "table" then return { Success = false, StatusCode = 0, Body = "", Headers = {} } end
+    local forwarded = {
+        Url = opts.Url or opts.url,
+        Method = opts.Method or opts.method or "GET",
+        Body = opts.Body or opts.body or "",
+        Headers = opts.Headers or opts.headers or {},
+    }
+    local parts = {}
+    local seen_fp = false
+    if type(forwarded.Headers) == "table" then
+        for k, v in pairs(forwarded.Headers) do
+            local ks = tostring(k):gsub("[\r\n]", "")
+            local vs = tostring(v):gsub("[\r\n]", "")
+            if ks:lower():find("fingerprint", 1, true) then seen_fp = true end
+            table.insert(parts, ks .. "\n" .. vs .. "\n")
+        end
+    end
+    if not seen_fp and genv.gethwid then
+        table.insert(parts, "EPHS-Fingerprint\n" .. tostring(genv.gethwid()) .. "\n")
+    end
+    forwarded.__hdr_blob = table.concat(parts)
     if native_req then
-        local ok, r = pcall(native_req, opts)
+        local ok, r = pcall(native_req, forwarded)
         if ok and type(r) == "table" and (r.StatusCode or 0) > 0 then return r end
     end
     local HttpService = game:GetService("HttpService")
@@ -2687,6 +2989,11 @@ genv.http = { request = genv.request }
 
 local compile_bc = genv.__ephs_compile_bytecode
 genv.__ephs_compile_bytecode = nil
+local sha384_fn = genv.__ephs_sha384; genv.__ephs_sha384 = nil
+local re_escape_n = genv.__ephs_re_escape; genv.__ephs_re_escape = nil
+local re_match_n = genv.__ephs_re_match; genv.__ephs_re_match = nil
+local re_match_many_n = genv.__ephs_re_match_many; genv.__ephs_re_match_many = nil
+local re_replace_n = genv.__ephs_re_replace; genv.__ephs_re_replace = nil
 local dbg_getconstants = genv.__ephs_dbg_getconstants; genv.__ephs_dbg_getconstants = nil
 local dbg_getconstant = genv.__ephs_dbg_getconstant; genv.__ephs_dbg_getconstant = nil
 local dbg_setconstant = genv.__ephs_dbg_setconstant; genv.__ephs_dbg_setconstant = nil
@@ -2748,6 +3055,29 @@ local dbg = setmetatable({
         local ok, fn = pcall(debug.info, lvl + 1, "f")
         return ok and type(fn) == "function"
     end,
+    isvalidlevel = function(lvl)
+        if type(lvl) ~= "number" or lvl < 0 then return false end
+        local ok, fn = pcall(debug.info, lvl + 1, "f")
+        return ok and type(fn) == "function"
+    end,
+    getcallstack = function()
+        local out = {}
+        for lvl = 2, 64 do
+            local ok, fn, name, src, line, nparams, varg = pcall(debug.info, lvl, "fnsla")
+            if not ok or type(fn) ~= "function" then break end
+            table.insert(out, {
+                func = fn,
+                name = name or "",
+                source = src or "",
+                short_src = src or "",
+                line = line,
+                currentline = line,
+                numparams = nparams or 0,
+                is_vararg = varg and 1 or 0,
+            })
+        end
+        return out
+    end,
 }, { __index = renv.debug })
 genv.isluau = function() return true end
 genv.write_clipboard = genv.setclipboard
@@ -2760,9 +3090,23 @@ pcall(function()
     end)
 end)
 genv.getnilinstances = function()
-    local out = {}
+    local out, seen = {}, {}
     for inst in pairs(nil_cache) do
-        if inst.Parent == nil then table.insert(out, inst) else nil_cache[inst] = nil end
+        if inst.Parent == nil then
+            seen[inst] = true
+            table.insert(out, inst)
+        else
+            nil_cache[inst] = nil
+        end
+    end
+    for inst in pairs(tracked_instances) do
+        if not seen[inst] then
+            local ok_p, par = pcall(function() return inst.Parent end)
+            if ok_p and par == nil then
+                seen[inst] = true
+                table.insert(out, inst)
+            end
+        end
     end
     return out
 end
@@ -2795,9 +3139,18 @@ local function find_sig_bucket(sig, create)
     table.insert(sig_buckets, { sig = sig, list = list })
     return list
 end
+local function is_conn_alive(c)
+    if not c then return false end
+    if c._raw ~= nil then
+        local ok, conn = pcall(function() return c._raw.Connected end)
+        if ok and not conn then return false end
+    end
+    return true
+end
 local function track_conn(sig, fn, raw_conn)
     local list = find_sig_bucket(sig, true)
     local entry = {
+        _raw = raw_conn,
         Enabled = true,
         State = true,
         LuaConnection = true,
@@ -2813,10 +3166,10 @@ local function track_conn(sig, fn, raw_conn)
             pcall(function() raw_conn:Disconnect() end)
         end,
         Fire = function(self, ...)
-            if self.Enabled and self.Function then return self.Function(...) end
+            if self.Enabled and is_conn_alive(self) and self.Function then return self.Function(...) end
         end,
         Defer = function(self, ...)
-            if self.Enabled and self.Function then task.defer(self.Function, ...) end
+            if self.Enabled and is_conn_alive(self) and self.Function then task.defer(self.Function, ...) end
         end,
     }
     table.insert(list, entry)
@@ -2860,18 +3213,32 @@ pcall(function()
     end
 end)
 genv.getconnections = function(sig)
-    return find_sig_bucket(sig, false) or {}
+    local list = find_sig_bucket(sig, false)
+    if not list then return {} end
+    local active = {}
+    for i = #list, 1, -1 do
+        if not is_conn_alive(list[i]) then table.remove(list, i) end
+    end
+    for i, c in ipairs(list) do active[i] = c end
+    return active
+end
+genv.getconnection = function(sig, idx)
+    if type(idx) ~= "number" or idx < 1 then return nil end
+    local conns = genv.getconnections(sig)
+    return conns[idx]
 end
 genv.firesignal = function(sig, ...)
     local list = find_sig_bucket(sig, false)
     if list then
+        for i = #list, 1, -1 do
+            if not is_conn_alive(list[i]) then table.remove(list, i) end
+        end
         local snapshot = {}
         for i, c in ipairs(list) do snapshot[i] = c end
         for _, c in ipairs(snapshot) do
-            if c.Enabled and c.Function then task.spawn(c.Function, ...) end
+            if c.Enabled and is_conn_alive(c) and c.Function then task.spawn(c.Function, ...) end
         end
     end
-    pcall(function(...) if sig and sig.Fire then sig:Fire(...) end end, ...)
 end
 
 genv.getscriptbytecode = function(scr)
@@ -2884,8 +3251,9 @@ genv.getscriptbytecode = function(scr)
 end
 genv.getscripthash = function(scr)
     local bc = genv.getscriptbytecode(scr)
-    if bc then return genv.crypt.hash(bc, "sha256") end
-    return genv.crypt.hash(tostring(scr), "sha256")
+    if not bc or #bc == 0 then return nil end
+    if sha384_fn then return sha384_fn(bc) end
+    return genv.crypt.hash(bc, "sha384")
 end
 genv.getscriptclosure = function(scr)
     local ok, src = pcall(function() return scr.Source end)
@@ -2910,6 +3278,66 @@ end
 genv.getthread = function() return coroutine.running() end
 genv.getgc = function() return {} end
 genv.filtergc = function() return {} end
+
+local cb_store = setmetatable({}, { __mode = "k" })
+pcall(function()
+    local bf = Instance.new("BindableFunction")
+    local gmt = genv.getrawmetatable(game)
+    if type(gmt) == "table" and type(gmt.__newindex) == "function" then
+        local old_ni = gmt.__newindex
+        genv.hookmetamethod(game, "__newindex", function(self, k, v)
+            if type(v) == "function" and typeof(self) == "Instance" then
+                local t = cb_store[self]
+                if not t then t = {}; cb_store[self] = t end
+                t[k] = v
+            end
+            return old_ni(self, k, v)
+        end)
+    end
+    bf:Destroy()
+end)
+genv.getcallbackvalue = function(inst, prop)
+    local t = cb_store[inst]
+    return t and t[prop] or nil
+end
+
+local render_steps = {}
+pcall(function()
+    local RunService = game:GetService("RunService")
+    local rmt = genv.getrawmetatable(game)
+    if RunService and type(rmt) == "table" and type(rmt.__namecall) == "function" then
+        local old_rnc = rmt.__namecall
+        genv.hookmetamethod(game, "__namecall", function(self, ...)
+            local m = genv.getnamecallmethod()
+            if rawequal(self, RunService) then
+                local name, prio, fn = ...
+                if m == "BindToRenderStep" and type(name) == "string" and type(fn) == "function" then
+                    render_steps[name] = { Name = name, Priority = prio, Function = fn }
+                elseif m == "UnbindFromRenderStep" and type(name) == "string" then
+                    render_steps[name] = nil
+                end
+            end
+            return old_rnc(self, ...)
+        end)
+    end
+end)
+genv.getrendersteppedlist = function()
+    local out = {}
+    for k, v in pairs(render_steps) do out[k] = v.Function end
+    return out
+end
+
+genv.Regex = {
+    Escape = function(s) return re_escape_n(tostring(s)) end,
+    new = function(pat)
+        assert(type(pat) == "string", "Regex.new expects pattern string")
+        return {
+            Match = function(_, s) return re_match_n(pat, tostring(s)) end,
+            MatchMany = function(_, s) return re_match_many_n(pat, tostring(s)) end,
+            Replace = function(_, s, rep) return re_replace_n(pat, tostring(s), tostring(rep)) end,
+        }
+    end,
+}
 
 local function make_event()
     local cbs = {}
@@ -2972,25 +3400,12 @@ genv.WebSocket = {
     end,
 }
 
-pcall(function()
-    local LogService = game:GetService("LogService")
-    if push_con and LogService then
-        local hist = LogService:GetLogHistory()
-        local start = math.max(1, #hist - 8)
-        for i = start, #hist do
-            local e = hist[i]
-            local lv = (e.messageType == Enum.MessageType.MessageError) and "RBX-E"
-                or ((e.messageType == Enum.MessageType.MessageWarning) and "RBX-W" or "RBX")
-            push_con(lv, tostring(e.message))
-        end
-        ls_hooked = true
-        LogService.MessageOut:Connect(function(msg, mtype)
-            local lv = (mtype == Enum.MessageType.MessageError) and "RBX-E"
-                or ((mtype == Enum.MessageType.MessageWarning) and "RBX-W" or "RBX")
-            push_con(lv, tostring(msg))
-        end)
-    end
-end)
+genv.websocket = genv.WebSocket
+genv.syn = {
+    request = genv.request,
+    websocket = genv.WebSocket,
+    queue_on_teleport = genv.queue_on_teleport,
+}
 )EPHS_BOOT";
 
 void execute_luau_source(void* L, const std::string& name, const std::string& source);
@@ -3027,6 +3442,17 @@ void execute_luau_source(void* L, const std::string& name, const std::string& so
             elevate_lua_state(L, kExecutorIdentity, kExecutorCapabilities);
             void* child_L = g_lua.lua_newthread(L);
             if (child_L) {
+                g_lua.lua_getfield(child_L, kLuaRegistryIndex, "_EPHS_GENV");
+                void* gtv = g_lua.lua_index2addr(child_L, -1);
+                if (stealth::is_readable_memory(gtv, 16) &&
+                    *reinterpret_cast<const int*>(reinterpret_cast<std::uintptr_t>(gtv) + 0x0c) == kLuaTTable) {
+                    void* genv_tbl = *reinterpret_cast<void**>(gtv);
+                    *reinterpret_cast<void**>(reinterpret_cast<std::uintptr_t>(child_L) + config::kLuaStateGtOffset) = genv_tbl;
+                    if ((*reinterpret_cast<const std::uint8_t*>(child_L) & 4u) != 0u && g_lua.luaC_barrierf) {
+                        g_lua.luaC_barrierf(child_L, child_L, genv_tbl);
+                    }
+                }
+                g_lua.lua_settop(child_L, -2);
                 elevate_lua_state(child_L, kExecutorIdentity, kExecutorCapabilities);
                 if (compile_and_load_into_genv(child_L, chunk.c_str(), source) != 0) {
                     std::string err = read_lua_str(child_L, -1);
@@ -3057,6 +3483,17 @@ void execute_luau_source(void* L, const std::string& name, const std::string& so
             g_in_executor_call = false;
             return;
         }
+        g_lua.lua_getfield(child_L, kLuaRegistryIndex, "_EPHS_GENV");
+        void* gtv = g_lua.lua_index2addr(child_L, -1);
+        if (stealth::is_readable_memory(gtv, 16) &&
+            *reinterpret_cast<const int*>(reinterpret_cast<std::uintptr_t>(gtv) + 0x0c) == kLuaTTable) {
+            void* genv_tbl = *reinterpret_cast<void**>(gtv);
+            *reinterpret_cast<void**>(reinterpret_cast<std::uintptr_t>(child_L) + config::kLuaStateGtOffset) = genv_tbl;
+            if ((*reinterpret_cast<const std::uint8_t*>(child_L) & 4u) != 0u && g_lua.luaC_barrierf) {
+                g_lua.luaC_barrierf(child_L, child_L, genv_tbl);
+            }
+        }
+        g_lua.lua_settop(child_L, -2);
         elevate_lua_state(child_L, kExecutorIdentity, kExecutorCapabilities);
         if (compile_and_load_into_genv(child_L, chunk.c_str(), source) != 0) {
             std::string err = read_lua_str(child_L, -1);

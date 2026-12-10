@@ -544,6 +544,25 @@ int main() {
         CHECK(config::kTableMetatableOffset == 0x10u);
         CHECK(config::kUdataMetatableOffset == 0x08u);
         CHECK(config::kGlobalStateMtArrayOffset == 0x330u);
+        {
+            const std::string key_b64 = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=";
+            const std::string iv_b64 = "AAECAwQFBgcICQoLDA0ODw==";
+            const std::string plain("UNC AES fixture\0\xff", 17);
+            const auto enc = unc::aes_encrypt(plain, key_b64, iv_b64, "CBC");
+            CHECK(enc.ok);
+            CHECK(enc.data == "Mi/XrVQIV+rp5vhCqXd8JlMkN3Nxo+EiPiNI1y6053w=");
+            CHECK(enc.iv_b64 == iv_b64);
+            const auto dec = unc::aes_decrypt(enc.data, key_b64, iv_b64, "CBC");
+            CHECK(dec.ok);
+            CHECK(dec.data == plain);
+            CHECK(unc::hmac_b64("key", "The quick brown fox jumps over the lazy dog", "sha256") ==
+                  "97yD9DBThCSxMpjmqm+xQ+9NWaFJRhdZl0edvC0aPNg=");
+            CHECK(unc::regex_escape("a.b") == "a\\.b");
+            auto rm = unc::regex_match_first("^UNC-(\\d+)$", "UNC-237");
+            CHECK(rm.has_value() && *rm == "UNC-237");
+            auto rr = unc::regex_replace("^UNC-(\\d+)$", "UNC-237", "ID:$1");
+            CHECK(rr.has_value() && *rr == "ID:237");
+        }
 
         // Check DeltaOverlayController editor rect, focus, and revision tracking
         std::error_code ec_ed;

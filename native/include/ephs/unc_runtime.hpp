@@ -60,6 +60,19 @@ std::string sha512_hex(std::string_view bytes);
 std::string hash_hex(std::string_view bytes, std::string_view algorithm);
 std::string xor_stream_cipher(std::string_view data, std::string_view key);
 std::string random_bytes(size_t count);
+std::string hmac_b64(std::string_view key, std::string_view data, std::string_view algorithm);
+struct AesResult {
+    bool ok = false;
+    std::string data;
+    std::string iv_b64;
+    std::string error;
+};
+AesResult aes_encrypt(std::string_view plain, std::string_view key_b64, std::string_view iv_b64, std::string_view mode);
+AesResult aes_decrypt(std::string_view cipher_b64, std::string_view key_b64, std::string_view iv_b64, std::string_view mode);
+std::string regex_escape(std::string_view pattern);
+std::optional<std::string> regex_match_first(std::string_view pattern, std::string_view text, std::string* err = nullptr);
+std::vector<std::string> regex_match_many(std::string_view pattern, std::string_view text, std::string* err = nullptr);
+std::optional<std::string> regex_replace(std::string_view pattern, std::string_view text, std::string_view replacement, std::string* err = nullptr);
 std::string lz4_block_compress(std::string_view input);
 std::optional<std::string> lz4_block_decompress(std::string_view compressed, size_t expected_size);
 
@@ -93,6 +106,7 @@ public:
     void queue_on_teleport(std::string source);
     std::vector<std::string> drain_teleport_scripts();
     size_t teleport_queue_count() const;
+    void clear_teleport_queue();
 
     void log(std::string level, std::string text);
     std::vector<ConsoleLogLine> snapshot_logs(size_t max_lines = 200) const;
