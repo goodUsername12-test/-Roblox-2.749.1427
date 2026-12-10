@@ -178,56 +178,19 @@ fi
     hdr=$(curl -sSL --max-time 25 "$u" 2>/dev/null | head -c 2 | od -An -tx1 | tr -d ' \n' || true)
     [ "$hdr" = "504b" ]
   }
-  LITTER_URL=$(curl -sS --max-time 240 -F "reqtype=fileupload" -F "time=72h" -F "fileToUpload=@ephs-roblox-2.749.1427.apk" "https://litterbox.catbox.moe/resources/internals/api.php" 2>/dev/null | tr -d '\r\n' || true)
-  echo "LITTER_RES=$LITTER_URL"
-  if verify_pk_url "$LITTER_URL"; then
-    APK_PUBLIC_URL="$LITTER_URL"
+  GOFILE_RES=$(curl -sS --max-time 240 -F "file=@ephs-roblox-2.749.1427.apk" "https://upload.gofile.io/uploadfile" 2>/dev/null || true)
+  echo "GOFILE_RES=$GOFILE_RES"
+  GOFILE_URL=$(printf '%s' "$GOFILE_RES" | python3 -c "import sys,json; d=json.load(sys.stdin); print(d.get('data',{}).get('downloadPage',''))" 2>/dev/null || true)
+  if [ -z "$GOFILE_URL" ]; then
+    GOFILE_RES2=$(curl -sS --max-time 240 -F "file=@ephs-roblox-2.749.1427.apk" "https://upload-eu-par.gofile.io/uploadfile" 2>/dev/null || true)
+    echo "GOFILE_RES2=$GOFILE_RES2"
+    GOFILE_URL=$(printf '%s' "$GOFILE_RES2" | python3 -c "import sys,json; d=json.load(sys.stdin); print(d.get('data',{}).get('downloadPage',''))" 2>/dev/null || true)
   fi
-  if [ -z "$APK_PUBLIC_URL" ]; then
-    TMPF_RES=$(curl -sS --max-time 240 -F "file=@ephs-roblox-2.749.1427.apk" "https://tmpfiles.org/api/v1/upload" 2>/dev/null || true)
-    echo "TMPFILES_RES=$TMPF_RES"
-    TMPF_URL=$(printf '%s' "$TMPF_RES" | python3 -c "import sys,json; u=json.load(sys.stdin).get('data',{}).get('url',''); print(u.replace('://tmpfiles.org/','://tmpfiles.org/dl/',1))" 2>/dev/null || true)
-    if verify_pk_url "$TMPF_URL"; then
-      APK_PUBLIC_URL="$TMPF_URL"
-    fi
-  fi
-  if [ -z "$APK_PUBLIC_URL" ]; then
-    ZERO_URL=$(curl -sS --max-time 240 -F "file=@ephs-roblox-2.749.1427.apk" "https://0x0.st" 2>/dev/null | tr -d '\r\n' || true)
-    echo "ZEROX0_RES=$ZERO_URL"
-    if verify_pk_url "$ZERO_URL"; then
-      APK_PUBLIC_URL="$ZERO_URL"
-    fi
-  fi
-  if [ -z "$APK_PUBLIC_URL" ]; then
-    POMF_RES=$(curl -sS --max-time 180 -F "files[]=@ephs-roblox-2.749.1427.apk" "https://pomf.lain.la/upload.php" 2>/dev/null || true)
-    echo "POMF_RES=$POMF_RES"
-    POMF_URL=$(printf '%s' "$POMF_RES" | python3 -c "import sys,json; d=json.load(sys.stdin); print(d.get('files',[{}])[0].get('url',''))" 2>/dev/null || true)
-    if verify_pk_url "$POMF_URL"; then
-      APK_PUBLIC_URL="$POMF_URL"
-    fi
-  fi
-  if [ -z "$APK_PUBLIC_URL" ]; then
-    X0_URL=$(curl -sS --max-time 180 -F "file=@ephs-roblox-2.749.1427.apk" -F "keep_name=1" "https://x0.at/" 2>/dev/null | tr -d '\r\n' || true)
-    echo "X0_RES=$X0_URL"
-    if verify_pk_url "$X0_URL"; then
-      APK_PUBLIC_URL="$X0_URL"
-    fi
-  fi
-  if [ -z "$APK_PUBLIC_URL" ]; then
-    TEMPSH_URL=$(curl -sS --max-time 180 -F "file=@ephs-roblox-2.749.1427.apk" "https://temp.sh/upload" 2>/dev/null | tr -d '\r\n' || true)
-    echo "TEMPSH_RES=$TEMPSH_URL"
-    if verify_pk_url "$TEMPSH_URL"; then
-      APK_PUBLIC_URL="$TEMPSH_URL"
-    fi
-  fi
-  if [ -z "$APK_PUBLIC_URL" ]; then
-    FB_URL="https://filebin.net/ephs${GITHUB_RUN_ID}/ephs-roblox-2.749.1427.apk"
-    curl -sS --max-time 180 -T "ephs-roblox-2.749.1427.apk" "$FB_URL" >/dev/null 2>&1 || true
-    echo "FILEBIN_URL=$FB_URL"
-    if verify_pk_url "$FB_URL"; then
-      APK_PUBLIC_URL="$FB_URL"
-    fi
-  fi
+  echo "GOFILE_URL=$GOFILE_URL"
+  BASHUP_RES=$(curl -sS --max-time 240 -T "ephs-roblox-2.749.1427.apk" "https://bashupload.com/ephs-roblox-2.749.1427.apk" 2>/dev/null || true)
+  echo "BASHUP_RES=$BASHUP_RES"
+  BASHUP_URL=$(printf '%s' "$BASHUP_RES" | grep -Eo 'https://bashupload\.com/[A-Za-z0-9_/-]+\.apk' | head -n 1 || true)
+  echo "BASHUP_URL=$BASHUP_URL"
   echo "APK_PUBLIC_URL=$APK_PUBLIC_URL"
   echo "=== apksigner verify ===" 
   "$BUILD_TOOLS/apksigner" verify --verbose ephs-roblox-2.749.1427.apk | head -n 10
