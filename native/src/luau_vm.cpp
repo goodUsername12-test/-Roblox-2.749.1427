@@ -773,19 +773,23 @@ int unc_getexecutorname(void* L) {
     return 1;
 }
 
-int unc_checkcaller(void* L) {
-    bool is_exec = g_in_executor_call;
-    if (!is_exec && L && stealth::is_readable_memory(L, 0x80)) {
+bool is_executor_thread(void* L) noexcept {
+    if (g_in_executor_call) return true;
+    if (!L || !stealth::is_readable_memory(L, 0x80)) return false;
+    if (g_lua.get_extraspace && config::kExtraSpaceOffsets.capabilities.has_value()) {
         if (void* es = g_lua.get_extraspace(L)) {
-            if (config::kExtraSpaceOffsets.capabilities.has_value() &&
-                stealth::is_readable_memory(es, *config::kExtraSpaceOffsets.capabilities + sizeof(std::uint64_t))) {
-                auto caps = *reinterpret_cast<const std::uint64_t*>(
+            if (stealth::is_readable_memory(es, *config::kExtraSpaceOffsets.capabilities + sizeof(std::uint64_t))) {
+                const auto caps = *reinterpret_cast<const std::uint64_t*>(
                     reinterpret_cast<std::uintptr_t>(es) + *config::kExtraSpaceOffsets.capabilities);
-                is_exec = (caps == kExecutorCapabilities);
+                return caps == kExecutorCapabilities;
             }
         }
     }
-    g_lua.lua_pushboolean(L, is_exec ? 1 : 0);
+    return false;
+}
+
+int unc_checkcaller(void* L) {
+    g_lua.lua_pushboolean(L, is_executor_thread(L) ? 1 : 0);
     return 1;
 }
 
@@ -2100,6 +2104,84 @@ int unc_debug_getupvalue(void* L) {
     return 1;
 }
 
+int unc_debug_getstack(void* L) {
+    bool ok_lvl = false;
+    const double lvl_d = read_lua_number(L, 1, &ok_lvl);
+    const int lvl = ok_lvl ? static_cast<int>(lvl_d) : 1;
+    if (lvl < 0 || !L || !g_lua.valid || !stealth::is_readable_memory(L, 0x80)) {
+        g_lua.lua_pushnil(L);
+        return 1;
+    }
+    const auto L_addr = reinterpret_cast<std::uintptr_t>(L);
+    const auto ci_cur = *reinterpret_cast<std::uintptr_t*>(L_addr + 0x38);
+    const auto base_ci = *reinterpret_cast<std::uintptr_t*>(L_addr + 0x70);
+    const std::uintptr_t target_ci = ci_cur - static_cast<std::uintptr_t>(lvl) * config::kCallInfoSize;
+    if (target_ci <= base_ci || target_ci > ci_cur || !stealth::is_readable_memory(reinterpret_cast<const void*>(target_ci), config::kCallInfoSize)) {
+        g_lua.lua_pushnil(L);
+        return 1;
+    }
+    const auto f_base = *reinterpret_cast<std::uintptr_t*>(target_ci + 0x00);
+    const auto f_top = (target_ci == ci_cur)
+                           ? *reinterpret_cast<std::uintptr_t*>(L_addr + config::kLuaStateTopOffset)
+                           : *reinterpret_cast<std::uintptr_t*>(target_ci + 0x10);
+    if (!f_base || f_top < f_base || !stealth::is_readable_memory(reinterpret_cast<const void*>(f_base), 16)) {
+        g_lua.lua_pushnil(L);
+        return 1;
+    }
+    const int nslots = static_cast<int>(std::min<std::uintptr_t>(256u, (f_top - f_base) / 16u));
+    if (g_lua.lua_gettop(L) >= 2 && g_lua.lua_type(L, 2) == kLuaTNumber) {
+        bool ok_idx = false;
+        const int idx = static_cast<int>(read_lua_number(L, 2, &ok_idx));
+        if (!ok_idx || idx < 1 || idx > nslots) {
+            g_lua.lua_pushnil(L);
+            return 1;
+        }
+        const void* tv = reinterpret_cast<const void*>(f_base + static_cast<std::uintptr_t>(idx - 1) * 16u);
+        if (!push_tvalue_copy(L, tv)) g_lua.lua_pushnil(L);
+        return 1;
+    }
+    g_lua.lua_createtable(L, nslots, 0);
+    for (int i = 0; i < nslots; ++i) {
+        const void* tv = reinterpret_cast<const void*>(f_base + static_cast<std::uintptr_t>(i) * 16u);
+        const int tt = stealth::is_readable_memory(tv, 16)
+                           ? *reinterpret_cast<const int*>(reinterpret_cast<std::uintptr_t>(tv) + 0x0c)
+                           : kLuaTNil;
+        if (tt == kLuaTNil) continue;
+        g_lua.lua_pushnumber(L, static_cast<double>(i + 1));
+        if (push_tvalue_copy(L, tv)) g_lua.lua_settable(L, -3);
+        else g_lua.lua_settop(L, -2);
+    }
+    return 1;
+}
+
+int unc_debug_setstack(void* L) {
+    bool ok_lvl = false, ok_idx = false;
+    const int lvl = static_cast<int>(read_lua_number(L, 1, &ok_lvl));
+    const int idx = static_cast<int>(read_lua_number(L, 2, &ok_idx));
+    void* val_tv = g_lua.lua_index2addr(L, 3);
+    if (!ok_lvl || !ok_idx || lvl < 0 || idx < 1 || !L || !g_lua.valid ||
+        !stealth::is_readable_memory(L, 0x80) || !stealth::is_readable_memory(val_tv, 16)) {
+        return 0;
+    }
+    const auto L_addr = reinterpret_cast<std::uintptr_t>(L);
+    const auto ci_cur = *reinterpret_cast<std::uintptr_t*>(L_addr + 0x38);
+    const auto base_ci = *reinterpret_cast<std::uintptr_t*>(L_addr + 0x70);
+    const std::uintptr_t target_ci = ci_cur - static_cast<std::uintptr_t>(lvl) * config::kCallInfoSize;
+    if (target_ci <= base_ci || target_ci > ci_cur || !stealth::is_readable_memory(reinterpret_cast<const void*>(target_ci), config::kCallInfoSize)) {
+        return 0;
+    }
+    const auto f_base = *reinterpret_cast<std::uintptr_t*>(target_ci + 0x00);
+    const auto f_top = *reinterpret_cast<std::uintptr_t*>(target_ci + 0x10);
+    if (!f_base || f_top < f_base) return 0;
+    const int nslots = static_cast<int>(std::min<std::uintptr_t>(256u, (f_top - f_base) / 16u));
+    if (idx > nslots) return 0;
+    void* dst_tv = reinterpret_cast<void*>(f_base + static_cast<std::uintptr_t>(idx - 1) * 16u);
+    if (stealth::is_readable_memory(dst_tv, 16)) {
+        std::memcpy(dst_tv, val_tv, 16u);
+    }
+    return 0;
+}
+
 int unc_debug_setupvalue(void* L) {
     void* cl = get_closure_ptr(L, 1);
     bool ok = false;
@@ -2467,6 +2549,181 @@ void register_genv_fn(void* L, const char* name, LuaCFunction fn) {
     set_genv_field(L, name);
 }
 
+
+namespace {
+LuaCFunction g_orig_game_nc_fn = nullptr;
+LuaCFunction g_orig_game_idx_fn = nullptr;
+LuaCFunction g_orig_game_newidx_fn = nullptr;
+LuaCFunction g_orig_sig_idx_fn = nullptr;
+
+int call_lua_helper(void* L, const char* key, int nargs, int nresults) {
+    g_lua.lua_getfield(L, kLuaRegistryIndex, key);
+    if (g_lua.lua_type(L, -1) != kLuaTFunction) {
+        g_lua.lua_settop(L, -2);
+        return -1;
+    }
+    if (nargs > 0) g_lua.lua_insert(L, -(nargs + 1));
+    if (safe_lua_pcall(L, nargs, nresults) != 0) {
+        g_lua.lua_error(L);
+        return 0;
+    }
+    return nresults;
+}
+}  // namespace
+
+int unc_fast_game_namecall(void* L) {
+    if (!is_executor_thread(L)) {
+        return g_orig_game_nc_fn ? g_orig_game_nc_fn(L) : 0;
+    }
+    const auto L_addr = reinterpret_cast<std::uintptr_t>(L);
+    const void* ts = *reinterpret_cast<const void* const*>(L_addr + config::kLuaStateNamecallOffset);
+    if (ts && stealth::is_readable_memory(ts, config::kTStringDataOffset + 1)) {
+        const auto ts_addr = reinterpret_cast<std::uintptr_t>(ts);
+        const std::uint32_t len = *reinterpret_cast<const std::uint32_t*>(ts_addr + config::kTStringLenOffset);
+        const char* data = reinterpret_cast<const char*>(ts_addr + config::kTStringDataOffset);
+        if (len > 0 && len < 64 && stealth::is_readable_range(data, len)) {
+            std::string_view m(data, len);
+            if (m == "HttpGet" || m == "HttpGetAsync") {
+                g_lua.lua_getfield(L, kLuaRegistryIndex, "_EPHS_GAME_PTR");
+                void* tv_self = g_lua.lua_index2addr(L, 1);
+                void* tv_game = g_lua.lua_index2addr(L, -1);
+                const bool same_game = (stealth::is_readable_memory(tv_self, 16) &&
+                                        stealth::is_readable_memory(tv_game, 16) &&
+                                        *reinterpret_cast<const void* const*>(tv_self) == *reinterpret_cast<const void* const*>(tv_game));
+                g_lua.lua_settop(L, -2);
+                if (same_game) {
+                    const int argc = g_lua.lua_gettop(L);
+                    return call_lua_helper(L, "_EPHS_HTTPGET_FN", argc, 1);
+                }
+            } else if (m == "BindToRenderStep" || m == "UnbindFromRenderStep") {
+                const int argc = g_lua.lua_gettop(L);
+                if (argc >= 2) {
+                    g_lua.lua_getfield(L, kLuaRegistryIndex, "_EPHS_RENDERSTEP_CB");
+                    if (g_lua.lua_type(L, -1) == kLuaTFunction) {
+                        g_lua.lua_pushlstring(L, data, len);
+                        g_lua.lua_pushvalue(L, 2);
+                        if (argc >= 4) g_lua.lua_pushvalue(L, 4); else g_lua.lua_pushnil(L);
+                        safe_lua_pcall(L, 3, 0);
+                    } else {
+                        g_lua.lua_settop(L, -2);
+                    }
+                }
+            }
+        }
+    }
+    return g_orig_game_nc_fn ? g_orig_game_nc_fn(L) : 0;
+}
+
+int unc_fast_game_index(void* L) {
+    if (!is_executor_thread(L)) {
+        return g_orig_game_idx_fn ? g_orig_game_idx_fn(L) : 0;
+    }
+    if (g_lua.lua_gettop(L) >= 2 && g_lua.lua_type(L, 2) == kLuaTString) {
+        std::string k = read_lua_str(L, 2);
+        if (k == "HttpGet" || k == "HttpGetAsync") {
+            g_lua.lua_getfield(L, kLuaRegistryIndex, "_EPHS_GAME_PTR");
+            void* tv_self = g_lua.lua_index2addr(L, 1);
+            void* tv_game = g_lua.lua_index2addr(L, -1);
+            const bool same_game = (stealth::is_readable_memory(tv_self, 16) &&
+                                    stealth::is_readable_memory(tv_game, 16) &&
+                                    *reinterpret_cast<const void* const*>(tv_self) == *reinterpret_cast<const void* const*>(tv_game));
+            g_lua.lua_settop(L, -2);
+            if (same_game) {
+                g_lua.lua_getfield(L, kLuaRegistryIndex, "_EPHS_HTTPGET_FN");
+                if (g_lua.lua_type(L, -1) == kLuaTFunction) return 1;
+                g_lua.lua_settop(L, -2);
+            }
+        }
+    }
+    return g_orig_game_idx_fn ? g_orig_game_idx_fn(L) : 0;
+}
+
+int unc_fast_game_newindex(void* L) {
+    if (is_executor_thread(L) && g_lua.lua_gettop(L) >= 3 && g_lua.lua_type(L, 3) == kLuaTFunction) {
+        g_lua.lua_getfield(L, kLuaRegistryIndex, "_EPHS_CB_TRACK");
+        if (g_lua.lua_type(L, -1) == kLuaTFunction) {
+            g_lua.lua_pushvalue(L, 1);
+            g_lua.lua_pushvalue(L, 2);
+            g_lua.lua_pushvalue(L, 3);
+            safe_lua_pcall(L, 3, 0);
+        } else {
+            g_lua.lua_settop(L, -2);
+        }
+    }
+    return g_orig_game_newidx_fn ? g_orig_game_newidx_fn(L) : 0;
+}
+
+int unc_fast_sig_index(void* L) {
+    if (is_executor_thread(L) && g_lua.lua_gettop(L) >= 2 && g_lua.lua_type(L, 2) == kLuaTString) {
+        std::string k = read_lua_str(L, 2);
+        if (k == "Connect" || k == "connect" || k == "Once") {
+            g_lua.lua_getfield(L, kLuaRegistryIndex, k == "Once" ? "_EPHS_SIG_ONCE_FN" : "_EPHS_SIG_CONN_FN");
+            if (g_lua.lua_type(L, -1) == kLuaTFunction) return 1;
+            g_lua.lua_settop(L, -2);
+        }
+    }
+    return g_orig_sig_idx_fn ? g_orig_sig_idx_fn(L) : 0;
+}
+
+int unc_install_fast_hooks(void* L) {
+    // Expects (game, sig_probe, httpget_fn, render_cb, cb_track, sig_conn_fn, sig_once_fn)
+    if (g_lua.lua_gettop(L) < 7) return 0;
+    g_lua.lua_pushvalue(L, 1); g_lua.lua_setfield(L, kLuaRegistryIndex, "_EPHS_GAME_PTR");
+    g_lua.lua_pushvalue(L, 3); g_lua.lua_setfield(L, kLuaRegistryIndex, "_EPHS_HTTPGET_FN");
+    g_lua.lua_pushvalue(L, 4); g_lua.lua_setfield(L, kLuaRegistryIndex, "_EPHS_RENDERSTEP_CB");
+    g_lua.lua_pushvalue(L, 5); g_lua.lua_setfield(L, kLuaRegistryIndex, "_EPHS_CB_TRACK");
+    g_lua.lua_pushvalue(L, 6); g_lua.lua_setfield(L, kLuaRegistryIndex, "_EPHS_SIG_CONN_FN");
+    g_lua.lua_pushvalue(L, 7); g_lua.lua_setfield(L, kLuaRegistryIndex, "_EPHS_SIG_ONCE_FN");
+
+    auto install_slot = [&](int obj_idx, const char* mm, LuaCFunction fast_fn, LuaCFunction& orig_out) {
+        void* tv = g_lua.lua_index2addr(L, obj_idx);
+        if (!stealth::is_readable_memory(tv, 16)) return;
+        const int tt = *reinterpret_cast<const int*>(reinterpret_cast<std::uintptr_t>(tv) + 0x0c);
+        if (tt != 8) return;
+        void* ud = *reinterpret_cast<void**>(tv);
+        if (!stealth::is_readable_memory(ud, 0x18)) return;
+        void* mt = *reinterpret_cast<void* const*>(reinterpret_cast<std::uintptr_t>(ud) + config::kUdataMetatableOffset);
+        if (!stealth::is_readable_memory(mt, 0x30)) return;
+        const auto mt_addr = reinterpret_cast<std::uintptr_t>(mt);
+        auto* ro = reinterpret_cast<std::uint8_t*>(mt_addr + config::kTableReadOnlyOffset);
+        const std::uint8_t prev_ro = *ro;
+        *ro = 0;
+
+        // Read current mt[mm]
+        g_lua.lua_pushvalue(L, obj_idx);
+        // Push mt onto stack directly
+        g_lua.lua_settop(L, -2);
+        const auto L_addr = reinterpret_cast<std::uintptr_t>(L);
+        auto top_ptr = *reinterpret_cast<std::uintptr_t*>(L_addr + config::kLuaStateTopOffset);
+        *reinterpret_cast<void**>(top_ptr) = mt;
+        *reinterpret_cast<std::uint32_t*>(top_ptr + 8u) = 0u;
+        *reinterpret_cast<std::int32_t*>(top_ptr + 12u) = kLuaTTable;
+        *reinterpret_cast<std::uintptr_t*>(L_addr + config::kLuaStateTopOffset) = top_ptr + 16u;
+
+        g_lua.lua_getfield(L, -1, mm);
+        void* cur_cl = get_closure_ptr(L, -1);
+        if (cur_cl && *reinterpret_cast<const std::uint8_t*>(reinterpret_cast<std::uintptr_t>(cur_cl) + config::kClosureIsCOffset) != 0u) {
+            const auto fn_addr = *reinterpret_cast<const std::uintptr_t*>(
+                reinterpret_cast<std::uintptr_t>(cur_cl) + config::kCClosureFuncOffset);
+            const std::uint8_t nup = *reinterpret_cast<const std::uint8_t*>(
+                reinterpret_cast<std::uintptr_t>(cur_cl) + config::kClosureNupvaluesOffset);
+            if (nup == 0 && fn_addr != reinterpret_cast<std::uintptr_t>(fast_fn)) {
+                orig_out = reinterpret_cast<LuaCFunction>(fn_addr);
+                g_lua.lua_pushcclosurek(L, fast_fn, mm, 0, nullptr);
+                g_lua.lua_setfield(L, -3, mm);
+            }
+        }
+        g_lua.lua_settop(L, -3);
+        *ro = prev_ro;
+    };
+
+    install_slot(1, "__namecall", &unc_fast_game_namecall, g_orig_game_nc_fn);
+    install_slot(1, "__index", &unc_fast_game_index, g_orig_game_idx_fn);
+    install_slot(1, "__newindex", &unc_fast_game_newindex, g_orig_game_newidx_fn);
+    install_slot(2, "__index", &unc_fast_sig_index, g_orig_sig_idx_fn);
+    return 0;
+}
+
 void register_unc_environment(void* L) {
     if (!L || !g_lua.valid) return;
     const int top = g_lua.lua_gettop(L);
@@ -2542,6 +2799,7 @@ void register_unc_environment(void* L) {
     register_genv_fn(L, "__ephs_re_match", &unc_regex_match_first);
     register_genv_fn(L, "__ephs_re_match_many", &unc_regex_match_many);
     register_genv_fn(L, "__ephs_re_replace", &unc_regex_replace);
+    register_genv_fn(L, "__ephs_install_fast_hooks", &unc_install_fast_hooks);
     register_genv_fn(L, "getclipboard", &unc_getclipboard);
     register_genv_fn(L, "queue_on_teleport", &unc_queue_on_teleport);
     register_genv_fn(L, "queueonteleport", &unc_queue_on_teleport);
@@ -2559,6 +2817,8 @@ void register_unc_environment(void* L) {
     register_genv_fn(L, "__ephs_dbg_getupvalues", &unc_debug_getupvalues);
     register_genv_fn(L, "__ephs_dbg_getupvalue", &unc_debug_getupvalue);
     register_genv_fn(L, "__ephs_dbg_setupvalue", &unc_debug_setupvalue);
+    register_genv_fn(L, "__ephs_dbg_getstack", &unc_debug_getstack);
+    register_genv_fn(L, "__ephs_dbg_setstack", &unc_debug_setstack);
     register_genv_fn(L, "__ephs_ws_connect", &unc_ws_connect_native);
     register_genv_fn(L, "__ephs_ws_send", &unc_ws_send_native);
     register_genv_fn(L, "__ephs_ws_poll", &unc_ws_poll_native);
@@ -2806,23 +3066,8 @@ end
 genv.HttpGet = function(_, url) return do_http_get(url) end
 genv.httpget = function(url) return do_http_get(url) end
 genv.getsynasset = genv.getcustomasset
-pcall(function()
-    local old_nc
-    old_nc = genv.hookmetamethod(game, "__namecall", function(self, ...)
-        local m = genv.getnamecallmethod()
-        if genv.checkcaller() and rawequal(self, game) and (m == "HttpGet" or m == "HttpGetAsync") then
-            return do_http_get(...)
-        end
-        return old_nc(self, ...)
-    end)
-    local old_idx
-    old_idx = genv.hookmetamethod(game, "__index", function(self, k)
-        if genv.checkcaller() and rawequal(self, game) and (k == "HttpGet" or k == "HttpGetAsync") then
-            return genv.newcclosure(function(_, url) return do_http_get(url) end)
-        end
-        return old_idx(self, k)
-    end)
-end)
+local install_fast = genv.__ephs_install_fast_hooks
+genv.__ephs_install_fast_hooks = nil
 genv.getrenderproperty = function(obj, prop) return obj[prop] end
 genv.setrenderproperty = function(obj, prop, val) obj[prop] = val end
 
@@ -3002,6 +3247,8 @@ local dbg_getproto = genv.__ephs_dbg_getproto; genv.__ephs_dbg_getproto = nil
 local dbg_getupvalues = genv.__ephs_dbg_getupvalues; genv.__ephs_dbg_getupvalues = nil
 local dbg_getupvalue = genv.__ephs_dbg_getupvalue; genv.__ephs_dbg_getupvalue = nil
 local dbg_setupvalue = genv.__ephs_dbg_setupvalue; genv.__ephs_dbg_setupvalue = nil
+local dbg_getstack_n = genv.__ephs_dbg_getstack; genv.__ephs_dbg_getstack = nil
+local dbg_setstack_n = genv.__ephs_dbg_setstack; genv.__ephs_dbg_setstack = nil
 local ws_conn_n = genv.__ephs_ws_connect; genv.__ephs_ws_connect = nil
 local ws_send_n = genv.__ephs_ws_send; genv.__ephs_ws_send = nil
 local ws_poll_n = genv.__ephs_ws_poll; genv.__ephs_ws_poll = nil
@@ -3043,10 +3290,11 @@ local dbg = setmetatable({
     getupvalue = function(fn, idx) return dbg_getupvalue(resolve_fn_arg(fn), idx) end,
     setupvalue = function(fn, idx, val) return dbg_setupvalue(resolve_fn_arg(fn), idx, val) end,
     getstack = function(lvl, idx)
-        if idx ~= nil then return select(idx, debug.info(lvl + 1, "f")) end
-        return { debug.info(lvl + 1, "f") }
+        return dbg_getstack_n((lvl or 1) + 1, idx)
     end,
-    setstack = function() end,
+    setstack = function(lvl, idx, val)
+        return dbg_setstack_n((lvl or 1) + 1, idx, val)
+    end,
     getmetatable = genv.getrawmetatable,
     setmetatable = genv.setrawmetatable,
     getregistry = genv.getreg,
@@ -3175,41 +3423,38 @@ local function track_conn(sig, fn, raw_conn)
     table.insert(list, entry)
     return entry
 end
+local sig_conn_wrap, sig_once_wrap
 pcall(function()
     local probe = game.Changed
     local mt = genv.getrawmetatable(probe)
     if type(mt) == "table" and type(mt.__index) == "function" then
-        local orig_sig_idx = mt.__index
-        local real_connect = orig_sig_idx(probe, "Connect")
-        local real_once = orig_sig_idx(probe, "Once")
-        local wrapped_connect = (type(real_connect) == "function") and genv.newcclosure(function(sig, fn)
-            local entry_ref
-            local wrapper = function(...)
-                if entry_ref and not entry_ref.Enabled then return end
-                return fn(...)
-            end
-            local rc = real_connect(sig, wrapper)
-            entry_ref = track_conn(sig, fn, rc)
-            return rc
-        end) or nil
-        local wrapped_once = (type(real_once) == "function") and genv.newcclosure(function(sig, fn)
-            local entry_ref
-            local wrapper = function(...)
-                if entry_ref and not entry_ref.Enabled then return end
-                if entry_ref then entry_ref.Enabled = false; entry_ref.State = false end
-                return fn(...)
-            end
-            local rc = real_once(sig, wrapper)
-            entry_ref = track_conn(sig, fn, rc)
-            return rc
-        end) or nil
-        genv.hookmetamethod(probe, "__index", function(self, key)
-            if genv.checkcaller() then
-                if (key == "Connect" or key == "connect") and wrapped_connect then return wrapped_connect end
-                if key == "Once" and wrapped_once then return wrapped_once end
-            end
-            return orig_sig_idx(self, key)
-        end)
+        local real_connect = mt.__index(probe, "Connect")
+        local real_once = mt.__index(probe, "Once")
+        if type(real_connect) == "function" then
+            sig_conn_wrap = genv.newcclosure(function(sig, fn)
+                local entry_ref
+                local wrapper = function(...)
+                    if entry_ref and not entry_ref.Enabled then return end
+                    return fn(...)
+                end
+                local rc = real_connect(sig, wrapper)
+                entry_ref = track_conn(sig, fn, rc)
+                return rc
+            end)
+        end
+        if type(real_once) == "function" then
+            sig_once_wrap = genv.newcclosure(function(sig, fn)
+                local entry_ref
+                local wrapper = function(...)
+                    if entry_ref and not entry_ref.Enabled then return end
+                    if entry_ref then entry_ref.Enabled = false; entry_ref.State = false end
+                    return fn(...)
+                end
+                local rc = real_once(sig, wrapper)
+                entry_ref = track_conn(sig, fn, rc)
+                return rc
+            end)
+        end
     end
 end)
 genv.getconnections = function(sig)
@@ -3280,47 +3525,29 @@ genv.getgc = function() return {} end
 genv.filtergc = function() return {} end
 
 local cb_store = setmetatable({}, { __mode = "k" })
-pcall(function()
-    local bf = Instance.new("BindableFunction")
-    local gmt = genv.getrawmetatable(game)
-    if type(gmt) == "table" and type(gmt.__newindex) == "function" then
-        local old_ni = gmt.__newindex
-        genv.hookmetamethod(game, "__newindex", function(self, k, v)
-            if type(v) == "function" and typeof(self) == "Instance" then
-                local t = cb_store[self]
-                if not t then t = {}; cb_store[self] = t end
-                t[k] = v
-            end
-            return old_ni(self, k, v)
-        end)
-    end
-    bf:Destroy()
-end)
+local function cb_track_fn(inst, k, v)
+    local t = cb_store[inst]
+    if not t then t = {}; cb_store[inst] = t end
+    t[k] = v
+end
 genv.getcallbackvalue = function(inst, prop)
     local t = cb_store[inst]
     return t and t[prop] or nil
 end
 
 local render_steps = {}
-pcall(function()
-    local RunService = game:GetService("RunService")
-    local rmt = genv.getrawmetatable(game)
-    if RunService and type(rmt) == "table" and type(rmt.__namecall) == "function" then
-        local old_rnc = rmt.__namecall
-        genv.hookmetamethod(game, "__namecall", function(self, ...)
-            local m = genv.getnamecallmethod()
-            if rawequal(self, RunService) then
-                local name, prio, fn = ...
-                if m == "BindToRenderStep" and type(name) == "string" and type(fn) == "function" then
-                    render_steps[name] = { Name = name, Priority = prio, Function = fn }
-                elseif m == "UnbindFromRenderStep" and type(name) == "string" then
-                    render_steps[name] = nil
-                end
-            end
-            return old_rnc(self, ...)
-        end)
+local function render_step_track_fn(m, name, fn)
+    if m == "BindToRenderStep" and type(name) == "string" and type(fn) == "function" then
+        render_steps[name] = { Name = name, Function = fn }
+    elseif m == "UnbindFromRenderStep" and type(name) == "string" then
+        render_steps[name] = nil
     end
-end)
+end
+if install_fast then
+    pcall(function()
+        install_fast(game, game.Changed, genv.HttpGet, render_step_track_fn, cb_track_fn, sig_conn_wrap, sig_once_wrap)
+    end)
+end
 genv.getrendersteppedlist = function()
     local out = {}
     for k, v in pairs(render_steps) do out[k] = v.Function end

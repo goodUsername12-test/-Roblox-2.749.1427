@@ -230,6 +230,7 @@ inline constexpr std::uintptr_t kTableReadOnlyOffset = 0x04; // Verified Run #31
 inline constexpr std::uintptr_t kTableMetatableOffset = 0x10; // Verified Run #110 lua_setmetatable 0x2227380
 inline constexpr std::uintptr_t kUdataMetatableOffset = 0x08; // Verified Run #110 lua_setmetatable 0x2227390
 inline constexpr std::uintptr_t kGlobalStateMtArrayOffset = 0x330; // Verified Run #111 lua_getmetatable 0x22274e0
+inline constexpr std::uintptr_t kCallInfoSize = 0x30; // Verified Run #115 luaD_precall 0x230c494 (add x21, x8, #0x30)
 inline constexpr std::uintptr_t kTStringLenOffset = 0x14;    // Verified Run #49 luaS_newlstr
 inline constexpr std::uintptr_t kTStringDataOffset = 0x18;   // Verified Run #49 luaS_newlstr
 inline constexpr std::uintptr_t kSecCtxIdentityOffset = 0x00;
