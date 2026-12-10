@@ -11,7 +11,7 @@ def check_first_insn(objdump_bin: str, so_path: str, va: int, expected_sub: str)
     print(f"CHECK 0x{va:08x} ({expected_sub}): {'OK' if ok else 'FAIL'}")
     return ok
 
-def dump_range(objdump_bin: str, so_path: str, title: str, start: int, stop: int, max_lines: int = 250) -> None:
+def dump_range(objdump_bin: str, so_path: str, title: str, start: int, stop: int, max_lines: int = 120) -> None:
     print(f"=== {title} (0x{start:x}..0x{stop:x}) ===")
     out = subprocess.check_output(
         [objdump_bin, "-d", f"--start-address=0x{start:x}", f"--stop-address=0x{stop:x}", so_path],
@@ -20,7 +20,7 @@ def dump_range(objdump_bin: str, so_path: str, title: str, start: int, stop: int
     for ln in lines[:max_lines]:
         print(ln)
 
-def scan_relro_strings(so_path: str) -> None:
+def find_adrp_add_xrefs(so_path: str, target_strings: list[bytes]) -> dict[str, list[int]]:
     with open(so_path, "rb") as f:
         data = f.read()
     e_shoff = struct.unpack_from("<Q", data, 0x28)[0]
@@ -29,15 +29,15 @@ def scan_relro_strings(so_path: str) -> None:
     shstr_sz = struct.unpack_from("<Q", data, e_shoff + e_shstrndx * e_shentsize + 0x20)[0]
     shstr = data[shstr_off:shstr_off + shstr_sz]
     sections = []
-    relro = None
+    text_sec = None
     for i in range(e_shnum):
         off = e_shoff + i * e_shentsize
         sh_name, _, _, sh_addr, sh_offset, sh_size = struct.unpack_from("<IIQQQQ", data, off)
         name = shstr[sh_name:].split(b"\x00", 1)[0].decode("ascii", "replace")
         if sh_addr and sh_size:
             sections.append((sh_offset, sh_offset + sh_size, sh_addr - sh_offset))
-        if name == ".data.rel.ro":
-            relro = (sh_addr, sh_offset, sh_size)
+        if name == ".text":
+            text_sec = (sh_addr, sh_offset, sh_size)
 
     def off_to_va(foff: int) -> int:
         for s, e, delta in sections:
@@ -45,44 +45,56 @@ def scan_relro_strings(so_path: str) -> None:
                 return foff + delta
         return foff
 
-    targets = [
-        b"getmetatable\x00", b"setmetatable\x00", b"rawget\x00", b"rawset\x00",
-        b"rawequal\x00", b"next\x00", b"xpcall\x00", b"getinfo\x00",
-        b"RBXScriptConnection\x00", b"RBXScriptSignal\x00",
-        b"gethiddenproperty\x00", b"sethiddenproperty\x00", b"collectgarbage\x00",
-    ]
-    va_map = {}
-    for t in targets:
+    # Map string VAs
+    str_vas: dict[int, str] = {}
+    page_to_targets: dict[int, list[tuple[int, str]]] = {}
+    for t in target_strings:
         pos = 0
         while True:
             idx = data.find(t, pos)
             if idx < 0:
                 break
             if idx == 0 or data[idx - 1] == 0:
-                va_map[off_to_va(idx)] = t[:-1].decode("ascii")
+                va = off_to_va(idx)
+                lbl = t[:-1].decode("ascii", "replace")
+                str_vas[va] = lbl
+                page_to_targets.setdefault(va & ~0xFFF, []).append((va & 0xFFF, lbl))
             pos = idx + 1
 
-    found_fns = []
-    # Also check ELF Rela for R_AARCH64_RELATIVE addends pointing to these VAs
-    print("=== RELRO / RELA hits ===")
-    for i in range(e_shnum):
-        off = e_shoff + i * e_shentsize
-        sh_name, sh_type, _, sh_addr, sh_offset, sh_size = struct.unpack_from("<IIQQQQ", data, off)
-        if sh_type == 4:  # SHT_RELA
-            cnt = sh_size // 24
-            for r in range(cnt):
-                r_off, r_info, r_add = struct.unpack_from("<QQq", data, sh_offset + r * 24)
-                if (r_info & 0xffffffff) == 1027 and r_add in va_map:  # R_AARCH64_RELATIVE
-                    # peek next qword in file (often fn ptr in luaL_Reg)
-                    fn_add = None
-                    for r2 in range(max(0, r - 1), min(cnt, r + 2)):
-                        r2_off, r2_info, r2_add = struct.unpack_from("<QQq", data, sh_offset + r2 * 24)
-                        if r2_off == r_off + 8:
-                            fn_add = r2_add
-                    print(f"  {va_map[r_add]} @ 0x{r_add:x}: reloc@0x{r_off:x} -> next_ptr={hex(fn_add) if fn_add else None}")
-                    if fn_add and va_map[r_add] in ("getmetatable", "setmetatable", "collectgarbage"):
-                        found_fns.append((va_map[r_add], fn_add))
-    return found_fns
+    hits: dict[str, list[int]] = {}
+    if not text_sec or not page_to_targets:
+        return hits
+
+    text_va, text_off, text_sz = text_sec
+    text_bytes = data[text_off:text_off + text_sz]
+    n_insns = len(text_bytes) // 4
+    # Scan for ADRP xd, page followed within 4 insns by ADD xd_or_xm, xd, #imm12
+    for idx in range(n_insns - 1):
+        insn = struct.unpack_from("<I", text_bytes, idx * 4)[0]
+        if (insn & 0x9F000000) != 0x90000000:  # ADRP
+            continue
+        pc = text_va + idx * 4
+        rd = insn & 0x1F
+        immlo = (insn >> 29) & 0x3
+        immhi = (insn >> 5) & 0x7FFFF
+        imm = (immhi << 2) | immlo
+        if imm & (1 << 20):
+            imm -= (1 << 21)
+        page = (pc & ~0xFFF) + (imm << 12)
+        cands = page_to_targets.get(page)
+        if not cands:
+            continue
+        for k in range(1, min(6, n_insns - idx)):
+            insn2 = struct.unpack_from("<I", text_bytes, (idx + k) * 4)[0]
+            if (insn2 & 0xFFC00000) == 0x91000000:  # ADD Xd, Xn, #imm12
+                rn = (insn2 >> 5) & 0x1F
+                if rn == rd:
+                    imm12 = (insn2 >> 10) & 0xFFF
+                    for off12, lbl in cands:
+                        if imm12 == off12:
+                            hits.setdefault(lbl, []).append(pc)
+                    break
+    return hits
 
 def main():
     so_path, objdump_bin = sys.argv[1], sys.argv[2]
@@ -106,16 +118,26 @@ def main():
         sys.exit(1)
 
     if "--find-compiler" in sys.argv[3:]:
-        dump_range(objdump_bin, so_path, "luaD_call_0x023248d4", 0x023248d4, 0x02324a60, 90)
-        dump_range(objdump_bin, so_path, "yieldcheck_0x023700a0", 0x023700a0, 0x02370140, 45)
-        dump_range(objdump_bin, so_path, "resume_entry_0x0230c3b0", 0x0230c3b0, 0x0230c540, 80)
-        dump_range(objdump_bin, so_path, "luaD_pcall_0x023077ac", 0x023077ac, 0x023078e0, 80)
-        dump_range(objdump_bin, so_path, "f_call_0x030d812c", 0x030d812c, 0x030d81a0, 40)
-        dump_range(objdump_bin, so_path, "lua_error_0x030d79f8", 0x030d79f8, 0x030d7aa0, 45)
-        dump_range(objdump_bin, so_path, "lua_pushvalue_0x022256ec", 0x022256ec, 0x022257c8, 60)
-        dump_range(objdump_bin, so_path, "index2addr_pseudo_0x030d8e80", 0x030d8e80, 0x030d8fb0, 80)
-        for nm, fva in scan_relro_strings(so_path):
-            dump_range(objdump_bin, so_path, f"relro_{nm}_{hex(fva)}", fva, fva + 0x160, 85)
+        dump_range(objdump_bin, so_path, "call_inner_0x030e0440", 0x030e0440, 0x030e0660, 120)
+        dump_range(objdump_bin, so_path, "growstack_0x0237c0b8", 0x0237c0b8, 0x0237c180, 50)
+        dump_range(objdump_bin, so_path, "checkstack_0x02370dc0", 0x02370dc0, 0x02370e80, 50)
+        dump_range(objdump_bin, so_path, "printidentity_0x040e526c", 0x040e526c, 0x040e5390, 75)
+        dump_range(objdump_bin, so_path, "cap_compute_0x040aaa0c", 0x040aaa0c, 0x040aaae0, 55)
+        dump_range(objdump_bin, so_path, "spawn_helper_0x023ab054", 0x023ab054, 0x023ab1c0, 80)
+        dump_range(objdump_bin, so_path, "lua_settop_0x02226330", 0x02226330, 0x022263d4, 45)
+        hits = find_adrp_add_xrefs(so_path, [
+            b"cannot change a protected metatable\x00",
+            b"__metatable\x00",
+            b"collectgarbage\x00",
+            b"invalid option\x00",
+            b"Current identity is %d\x00",
+        ])
+        print("=== ADRP+ADD XREF HITS ===")
+        for lbl, pcs in sorted(hits.items()):
+            print(f"  {lbl}: {[hex(x) for x in pcs[:6]]}")
+            for pc in pcs[:2]:
+                start = max(0x01b7a000, pc - 0x60)
+                dump_range(objdump_bin, so_path, f"xref_{lbl}_{hex(pc)}", start, pc + 0x100, 90)
 
 if __name__ == "__main__":
     main()
