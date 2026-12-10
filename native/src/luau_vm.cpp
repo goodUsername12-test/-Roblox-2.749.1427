@@ -866,11 +866,26 @@ int unc_getrawmetatable(void* L) {
         return 1;
     }
     void* tv = g_lua.lua_index2addr(L, 1);
-    if (stealth::is_readable_memory(tv, 16) &&
-        *reinterpret_cast<const int*>(reinterpret_cast<std::uintptr_t>(tv) + 0x0c) == kLuaTTable) {
-        void* tbl = *reinterpret_cast<void**>(tv);
-        if (stealth::is_readable_memory(tbl, 0x30)) {
-            void* mt = *reinterpret_cast<void* const*>(reinterpret_cast<std::uintptr_t>(tbl) + 0x10);
+    if (stealth::is_readable_memory(tv, 16)) {
+        const int tt = *reinterpret_cast<const int*>(reinterpret_cast<std::uintptr_t>(tv) + 0x0c);
+        void* mt = nullptr;
+        bool handled = false;
+        if (tt == kLuaTTable) {
+            void* tbl = *reinterpret_cast<void**>(tv);
+            if (stealth::is_readable_memory(tbl, 0x30)) {
+                mt = *reinterpret_cast<void* const*>(
+                    reinterpret_cast<std::uintptr_t>(tbl) + config::kTableMetatableOffset);
+                handled = true;
+            }
+        } else if (tt == 8) {
+            void* ud = *reinterpret_cast<void**>(tv);
+            if (stealth::is_readable_memory(ud, 0x18)) {
+                mt = *reinterpret_cast<void* const*>(
+                    reinterpret_cast<std::uintptr_t>(ud) + config::kUdataMetatableOffset);
+                handled = true;
+            }
+        }
+        if (handled) {
             if (!mt || !stealth::is_readable_memory(mt, 0x30)) {
                 g_lua.lua_pushnil(L);
                 return 1;
@@ -920,17 +935,25 @@ int unc_setrawmetatable(void* L) {
     if (g_lua.lua_gettop(L) < 2) return 0;
     void* tv = g_lua.lua_index2addr(L, 1);
     void* mtv = g_lua.lua_index2addr(L, 2);
-    if (stealth::is_readable_memory(tv, 16) && stealth::is_readable_memory(mtv, 16) &&
-        *reinterpret_cast<const int*>(reinterpret_cast<std::uintptr_t>(tv) + 0x0c) == kLuaTTable) {
+    if (stealth::is_readable_memory(tv, 16) && stealth::is_readable_memory(mtv, 16)) {
+        const int tt = *reinterpret_cast<const int*>(reinterpret_cast<std::uintptr_t>(tv) + 0x0c);
         const int mtt = *reinterpret_cast<const int*>(reinterpret_cast<std::uintptr_t>(mtv) + 0x0c);
-        if (mtt == kLuaTTable || mtt == kLuaTNil) {
-            void* tbl = *reinterpret_cast<void**>(tv);
+        if ((tt == kLuaTTable || tt == 8) && (mtt == kLuaTTable || mtt == kLuaTNil)) {
+            void* obj = *reinterpret_cast<void**>(tv);
             void* mt = (mtt == kLuaTTable) ? *reinterpret_cast<void**>(mtv) : nullptr;
-            if (stealth::is_readable_memory(tbl, 0x30)) {
-                *reinterpret_cast<void**>(reinterpret_cast<std::uintptr_t>(tbl) + 0x10) = mt;
-                *reinterpret_cast<std::uint8_t*>(reinterpret_cast<std::uintptr_t>(tbl) + 0x03) = 0u;
-                if (mt && (*reinterpret_cast<const std::uint8_t*>(tbl) & 4u) != 0u && g_lua.luaC_barrierf) {
-                    g_lua.luaC_barrierf(L, tbl, mt);
+            if (tt == kLuaTTable && stealth::is_readable_memory(obj, 0x30)) {
+                *reinterpret_cast<void**>(reinterpret_cast<std::uintptr_t>(obj) + config::kTableMetatableOffset) = mt;
+                *reinterpret_cast<std::uint8_t*>(reinterpret_cast<std::uintptr_t>(obj) + 0x03) = 0u;
+                if (mt && (*reinterpret_cast<const std::uint8_t*>(obj) & 4u) != 0u && g_lua.luaC_barrierf) {
+                    g_lua.luaC_barrierf(L, obj, mt);
+                }
+                g_lua.lua_pushvalue(L, 1);
+                return 1;
+            }
+            if (tt == 8 && stealth::is_readable_memory(obj, 0x18)) {
+                *reinterpret_cast<void**>(reinterpret_cast<std::uintptr_t>(obj) + config::kUdataMetatableOffset) = mt;
+                if (mt && (*reinterpret_cast<const std::uint8_t*>(obj) & 4u) != 0u && g_lua.luaC_barrierf) {
+                    g_lua.luaC_barrierf(L, obj, mt);
                 }
                 g_lua.lua_pushvalue(L, 1);
                 return 1;
@@ -982,6 +1005,17 @@ int unc_getnamecallmethod(void* L) {
     }
     g_lua.lua_pushlstring(L, data, len);
     return 1;
+}
+
+int unc_setnamecallmethod(void* L) {
+    if (!L || !g_lua.valid || !stealth::is_readable_memory(L, 0x80)) return 0;
+    std::string m = read_lua_str(L, 1);
+    if (m.empty()) return 0;
+    void* ts = g_lua.luaS_newlstr(L, m.data(), m.size());
+    if (ts) {
+        *reinterpret_cast<void**>(reinterpret_cast<std::uintptr_t>(L) + config::kLuaStateNamecallOffset) = ts;
+    }
+    return 0;
 }
 
 int unc_cloneref(void* L) {
@@ -2235,6 +2269,7 @@ void register_unc_environment(void* L) {
     register_genv_fn(L, "getrawmetatable", &unc_getrawmetatable);
     register_genv_fn(L, "setrawmetatable", &unc_setrawmetatable);
     register_genv_fn(L, "getnamecallmethod", &unc_getnamecallmethod);
+    register_genv_fn(L, "setnamecallmethod", &unc_setnamecallmethod);
     register_genv_fn(L, "cloneref", &unc_cloneref);
     register_genv_fn(L, "gethui", &unc_gethui);
 
@@ -2682,9 +2717,17 @@ local dbg = setmetatable({
         return { debug.info(lvl + 1, "f") }
     end,
     setstack = function() end,
-    getmetatable = debug.getmetatable,
-    setmetatable = debug.setmetatable,
+    getmetatable = genv.getrawmetatable,
+    setmetatable = genv.setrawmetatable,
+    getregistry = genv.getreg,
+    validlevel = function(lvl)
+        if type(lvl) ~= "number" or lvl < 0 then return false end
+        local ok, fn = pcall(debug.info, lvl + 1, "f")
+        return ok and type(fn) == "function"
+    end,
 }, { __index = renv.debug })
+genv.isluau = function() return true end
+genv.write_clipboard = genv.setclipboard
 genv.debug = dbg
 
 local nil_cache = setmetatable({}, { __mode = "k" })

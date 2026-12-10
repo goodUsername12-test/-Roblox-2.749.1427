@@ -42,11 +42,11 @@ def main():
         sys.exit(1)
 
     if "--find-compiler" in sys.argv[3:]:
-        dump_range(objdump_bin, so_path, "lua_get_set_metatable_0x02227180", 0x02227180, 0x02227420, 140)
-        dump_range(objdump_bin, so_path, "luaB_getmetatable_0x040a1ac0", 0x040a1ac0, 0x040a1be0, 70)
-        dump_range(objdump_bin, so_path, "luaB_collectgarbage_0x040a7260", 0x040a7260, 0x040a7550, 130)
-        dump_range(objdump_bin, so_path, "ScriptContext_openState_0x023035c4", 0x023035c4, 0x02303780, 100)
-        dump_range(objdump_bin, so_path, "ScriptContext_resume_0x0230977c", 0x0230977c, 0x023099d0, 110)
+        dump_range(objdump_bin, so_path, "id_helper_0x022d1900", 0x022d1900, 0x022d1a20, 75)
+        dump_range(objdump_bin, so_path, "openState_inner_0x0230378c", 0x0230378c, 0x02303920, 100)
+        dump_range(objdump_bin, so_path, "resume_sec_0x023099d0", 0x023099d0, 0x02309bd0, 120)
+        dump_range(objdump_bin, so_path, "lua_gc_caller_0x040a76b0", 0x040a76b0, 0x040a7860, 100)
+        dump_range(objdump_bin, so_path, "luaC_area_0x02227400", 0x02227400, 0x02227520, 75)
 
 if __name__ == "__main__":
     main()
