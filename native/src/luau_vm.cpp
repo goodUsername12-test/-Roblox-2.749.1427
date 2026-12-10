@@ -1119,13 +1119,7 @@ int unc_sha256_hash(void* L) {
     return 1;
 }
 
-int unc_getreg(void* L) {
-    void* tv = g_lua.lua_index2addr(L, kLuaRegistryIndex);
-    if (!push_tvalue_copy(L, tv)) {
-        g_lua.lua_pushnil(L);
-    }
-    return 1;
-}
+
 
 int unc_xor_cipher(void* L) {
     std::string out = unc::xor_stream_cipher(read_lua_str(L, 1), read_lua_str(L, 2));
@@ -1538,6 +1532,14 @@ bool push_tvalue_copy(void* L, const void* src_tv) noexcept {
     std::memcpy(reinterpret_cast<void*>(top_ptr), src_tv, 16u);
     *reinterpret_cast<std::uintptr_t*>(L_addr + config::kLuaStateTopOffset) = top_ptr + 16u;
     return true;
+}
+
+int unc_getreg(void* L) {
+    void* tv = g_lua.lua_index2addr(L, kLuaRegistryIndex);
+    if (!push_tvalue_copy(L, tv)) {
+        g_lua.lua_pushnil(L);
+    }
+    return 1;
 }
 
 void* get_closure_ptr(void* L, int idx) noexcept {
