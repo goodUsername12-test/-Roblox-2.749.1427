@@ -2781,10 +2781,22 @@ genv.sethiddenproperty = function(inst, prop, val)
     return true
 end
 
-local sig_conns = setmetatable({}, { __mode = "k" })
+local sig_buckets = {}
+local function find_sig_bucket(sig, create)
+    if sig == nil then return nil end
+    for i = #sig_buckets, 1, -1 do
+        local b = sig_buckets[i]
+        if rawequal(b.sig, sig) then return b.list end
+        local ok, eq = pcall(function() return b.sig == sig end)
+        if ok and eq then return b.list end
+    end
+    if not create then return nil end
+    local list = {}
+    table.insert(sig_buckets, { sig = sig, list = list })
+    return list
+end
 local function track_conn(sig, fn, raw_conn)
-    local list = sig_conns[sig]
-    if not list then list = {}; sig_conns[sig] = list end
+    local list = find_sig_bucket(sig, true)
     local entry = {
         Enabled = true,
         State = true,
@@ -2795,6 +2807,9 @@ local function track_conn(sig, fn, raw_conn)
         Enable = function(self) self.Enabled = true; self.State = true end,
         Disconnect = function(self)
             self.Enabled = false; self.State = false
+            for idx = #list, 1, -1 do
+                if list[idx] == self then table.remove(list, idx); break end
+            end
             pcall(function() raw_conn:Disconnect() end)
         end,
         Fire = function(self, ...)
@@ -2845,12 +2860,14 @@ pcall(function()
     end
 end)
 genv.getconnections = function(sig)
-    return sig_conns[sig] or {}
+    return find_sig_bucket(sig, false) or {}
 end
 genv.firesignal = function(sig, ...)
-    local list = sig_conns[sig]
+    local list = find_sig_bucket(sig, false)
     if list then
-        for _, c in ipairs(list) do
+        local snapshot = {}
+        for i, c in ipairs(list) do snapshot[i] = c end
+        for _, c in ipairs(snapshot) do
             if c.Enabled and c.Function then task.spawn(c.Function, ...) end
         end
     end

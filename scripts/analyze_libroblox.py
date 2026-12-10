@@ -42,9 +42,7 @@ def main():
         sys.exit(1)
 
     if "--find-compiler" in sys.argv[3:]:
-        dump_range(objdump_bin, so_path, "luaF_newLclosure_0x02307a90", 0x02307a90, 0x02307be0, 90)
-        dump_range(objdump_bin, so_path, "luaC_step_0x0222a880", 0x0222a880, 0x0222a9e0, 90)
-        dump_range(objdump_bin, so_path, "luaF_newCclosure_0x02226a78", 0x02226a78, 0x02226bc0, 90)
+        dump_range(objdump_bin, so_path, "luaM_new_0x02224ac8", 0x02224ac8, 0x02224d80, 120)
 
 if __name__ == "__main__":
     main()
