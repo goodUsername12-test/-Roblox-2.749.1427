@@ -26,6 +26,7 @@ public:
     explicit SandboxedFileSystem(std::filesystem::path root_dir);
 
     bool ensure_initialized(std::string* err = nullptr);
+    void set_root(std::filesystem::path root_dir) { root_ = std::move(root_dir); }
     const std::filesystem::path& root() const noexcept { return root_; }
     std::filesystem::path workspace_dir() const { return root_ / "workspace"; }
     std::filesystem::path autoexec_dir() const { return root_ / "autoexec"; }
@@ -96,6 +97,7 @@ public:
     std::vector<ConsoleLogLine> snapshot_logs(size_t max_lines = 200) const;
     void clear_logs();
 
+    void set_storage_root(std::filesystem::path root_dir);
     void set_storage_permission_granted(bool granted) noexcept;
     bool storage_permission_granted() const noexcept;
 

@@ -1120,7 +1120,10 @@ int unc_sha256_hash(void* L) {
 }
 
 int unc_getreg(void* L) {
-    g_lua.lua_pushvalue(L, kLuaRegistryIndex);
+    void* tv = g_lua.lua_index2addr(L, kLuaRegistryIndex);
+    if (!push_tvalue_copy(L, tv)) {
+        g_lua.lua_pushnil(L);
+    }
     return 1;
 }
 
@@ -1263,18 +1266,47 @@ int unc_newcclosure_cont(void* L, int status) {
 }
 
 int unc_newcclosure_trampoline(void* L) {
-    const int argc = g_lua.lua_gettop(L);
-    g_lua.lua_pushvalue(L, kLuaUpvalue1);
-    const int up_tt = g_lua.lua_type(L, -1);
-    if (g_broker) g_broker->log("INFO", "newcclosure_trampoline: enter argc=" + std::to_string(argc) + " up_tt=" + std::to_string(up_tt));
-    if (up_tt != kLuaTFunction) {
-        g_lua.lua_settop(L, -2);
+    if (!L || !g_lua.valid) return 0;
+    const auto L_addr = reinterpret_cast<std::uintptr_t>(L);
+    void* ci = *reinterpret_cast<void**>(L_addr + 0x38);
+    if (!stealth::is_readable_memory(ci, 0x20)) return 0;
+    void* func_tv = *reinterpret_cast<void**>(reinterpret_cast<std::uintptr_t>(ci) + 0x08);
+    if (!stealth::is_readable_memory(func_tv, 16)) return 0;
+    void* self_cl = *reinterpret_cast<void**>(func_tv);
+    if (!stealth::is_readable_memory(self_cl, config::kCClosureUpvalsOffset + 16u)) return 0;
+    const std::uint8_t nup = *reinterpret_cast<const std::uint8_t*>(
+        reinterpret_cast<std::uintptr_t>(self_cl) + config::kClosureNupvaluesOffset);
+    if (nup < 1u) {
+        if (g_broker) g_broker->log("ERR", "newcclosure_trampoline: nup=0");
         return 0;
     }
-    if (argc > 0) g_lua.lua_insert(L, 1);
+    const void* up0 = reinterpret_cast<const void*>(
+        reinterpret_cast<std::uintptr_t>(self_cl) + config::kCClosureUpvalsOffset);
+    const int up_tt = *reinterpret_cast<const int*>(reinterpret_cast<std::uintptr_t>(up0) + 0x0c);
+    if (up_tt != kLuaTFunction) {
+        if (g_broker) g_broker->log("ERR", "newcclosure_trampoline: bad up0 tt=" + std::to_string(up_tt));
+        return 0;
+    }
+
+    const int argc = g_lua.lua_gettop(L);
+    g_lua.luaD_growstack(L, 2);
+    ci = *reinterpret_cast<void**>(L_addr + 0x38);
+    auto* base = *reinterpret_cast<std::uint8_t**>(L_addr + 0x58);
+    if (!stealth::is_readable_memory(base, 16)) return 0;
+    if (argc > 0) {
+        std::memmove(base + 16, base, static_cast<std::size_t>(argc) * 16u);
+    }
+    std::memcpy(base, up0, 16u);
+    const std::uintptr_t new_top =
+        reinterpret_cast<std::uintptr_t>(base) + static_cast<std::uintptr_t>(argc + 1) * 16u;
+    *reinterpret_cast<std::uintptr_t*>(L_addr + config::kLuaStateTopOffset) = new_top;
+    if (stealth::is_readable_memory(ci, 0x20)) {
+        auto* ci_top = reinterpret_cast<std::uintptr_t*>(reinterpret_cast<std::uintptr_t>(ci) + 0x10);
+        if (*ci_top < new_top) *ci_top = new_top;
+    }
+
     const int rc = safe_lua_pcall(L, argc, -1);
     const int top_after = g_lua.lua_gettop(L);
-    if (g_broker) g_broker->log("INFO", "newcclosure_trampoline: exit rc=" + std::to_string(rc) + " top=" + std::to_string(top_after));
     if (rc != 0) {
         if (g_lua.lua_error) {
             g_lua.lua_error(L);
@@ -4538,6 +4570,9 @@ bool ExecutorEngine::start() {
 
 #ifdef __ANDROID__
     auto st = android::initialize_storage_paths(false);
+    if (!st.resolved_root_dir.empty() && st.resolved_root_dir != broker_.fs().root().string()) {
+        broker_.set_storage_root(st.resolved_root_dir);
+    }
     broker_.set_storage_permission_granted(st.has_all_files_permission);
     broker_.log("INFO", st.status_detail);
 

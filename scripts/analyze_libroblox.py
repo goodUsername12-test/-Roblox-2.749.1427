@@ -49,7 +49,7 @@ def scan_relro_strings(so_path: str) -> None:
         b"getmetatable\x00", b"setmetatable\x00", b"rawget\x00", b"rawset\x00",
         b"rawequal\x00", b"next\x00", b"xpcall\x00", b"getinfo\x00",
         b"RBXScriptConnection\x00", b"RBXScriptSignal\x00",
-        b"gethiddenproperty\x00", b"sethiddenproperty\x00",
+        b"gethiddenproperty\x00", b"sethiddenproperty\x00", b"collectgarbage\x00",
     ]
     va_map = {}
     for t in targets:
@@ -62,6 +62,7 @@ def scan_relro_strings(so_path: str) -> None:
                 va_map[off_to_va(idx)] = t[:-1].decode("ascii")
             pos = idx + 1
 
+    found_fns = []
     # Also check ELF Rela for R_AARCH64_RELATIVE addends pointing to these VAs
     print("=== RELRO / RELA hits ===")
     for i in range(e_shnum):
@@ -79,6 +80,9 @@ def scan_relro_strings(so_path: str) -> None:
                         if r2_off == r_off + 8:
                             fn_add = r2_add
                     print(f"  {va_map[r_add]} @ 0x{r_add:x}: reloc@0x{r_off:x} -> next_ptr={hex(fn_add) if fn_add else None}")
+                    if fn_add and va_map[r_add] in ("getmetatable", "setmetatable", "collectgarbage"):
+                        found_fns.append((va_map[r_add], fn_add))
+    return found_fns
 
 def main():
     so_path, objdump_bin = sys.argv[1], sys.argv[2]
@@ -108,6 +112,10 @@ def main():
         dump_range(objdump_bin, so_path, "luaD_pcall_0x023077ac", 0x023077ac, 0x023078e0, 80)
         dump_range(objdump_bin, so_path, "f_call_0x030d812c", 0x030d812c, 0x030d81a0, 40)
         dump_range(objdump_bin, so_path, "lua_error_0x030d79f8", 0x030d79f8, 0x030d7aa0, 45)
+        dump_range(objdump_bin, so_path, "lua_pushvalue_0x022256ec", 0x022256ec, 0x022257c8, 60)
+        dump_range(objdump_bin, so_path, "index2addr_pseudo_0x030d8e80", 0x030d8e80, 0x030d8fb0, 80)
+        for nm, fva in scan_relro_strings(so_path):
+            dump_range(objdump_bin, so_path, f"relro_{nm}_{hex(fva)}", fva, fva + 0x160, 85)
 
 if __name__ == "__main__":
     main()

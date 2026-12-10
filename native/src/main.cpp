@@ -71,7 +71,15 @@ void bootstrap_thread() {
     }
     std::this_thread::sleep_for(std::chrono::milliseconds(50));
 #endif
-    auto init_st = ephs::android::initialize_storage_paths(false);
+    ephs::android::StorageInitResult init_st;
+    for (int i = 0; i < 40; ++i) {
+        init_st = ephs::android::initialize_storage_paths(false);
+        if (init_st.resolved_root_dir.find("/data/") != std::string::npos ||
+            init_st.resolved_root_dir.find("/storage/") != std::string::npos) {
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    }
     g_broker_ptr = std::make_unique<ephs::unc::RuntimeBroker>(init_st.resolved_root_dir);
     g_engine_ptr = std::make_unique<ephs::vm::ExecutorEngine>(*g_broker_ptr);
     g_engine_ptr->start();
