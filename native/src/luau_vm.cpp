@@ -1209,19 +1209,30 @@ int unc_console_push(void* L) {
     return 0;
 }
 
+int unc_newcclosure_cont(void* L, int status) {
+    const int top = g_lua.lua_gettop(L);
+    if (g_broker) g_broker->log("INFO", "newcclosure_cont: status=" + std::to_string(status) + " top=" + std::to_string(top));
+    if (status > 1 && g_lua.lua_error) {
+        g_lua.lua_error(L);
+        return 0;
+    }
+    return top;
+}
+
 int unc_newcclosure_trampoline(void* L) {
     const int argc = g_lua.lua_gettop(L);
     g_lua.lua_pushvalue(L, kLuaUpvalue1);
     const int up_tt = g_lua.lua_type(L, -1);
+    if (g_broker) g_broker->log("INFO", "newcclosure_trampoline: enter argc=" + std::to_string(argc) + " up_tt=" + std::to_string(up_tt));
     if (up_tt != kLuaTFunction) {
-        if (g_broker) g_broker->log("WARN", "newcclosure_trampoline: bad upvalue type=" + std::to_string(up_tt) + " argc=" + std::to_string(argc));
         g_lua.lua_settop(L, -2);
         return 0;
     }
     if (argc > 0) g_lua.lua_insert(L, 1);
     const int rc = safe_lua_pcall(L, argc, -1);
+    const int top_after = g_lua.lua_gettop(L);
+    if (g_broker) g_broker->log("INFO", "newcclosure_trampoline: exit rc=" + std::to_string(rc) + " top=" + std::to_string(top_after));
     if (rc != 0) {
-        if (g_broker) g_broker->log("WARN", "newcclosure_trampoline: pcall rc=" + std::to_string(rc) + " err=" + read_lua_str(L, -1));
         if (g_lua.lua_error) {
             g_lua.lua_error(L);
             return 0;
@@ -1231,7 +1242,7 @@ int unc_newcclosure_trampoline(void* L) {
         g_lua.lua_settop(L, 0);
         return 0;
     }
-    return g_lua.lua_gettop(L);
+    return top_after;
 }
 
 int unc_newcclosure(void* L) {
@@ -1240,7 +1251,8 @@ int unc_newcclosure(void* L) {
         return 1;
     }
     g_lua.lua_pushvalue(L, 1);
-    g_lua.lua_pushcclosurek(L, &unc_newcclosure_trampoline, "ephs.cclosure", 1, nullptr);
+    g_lua.lua_pushcclosurek(L, &unc_newcclosure_trampoline, "ephs.cclosure", 1,
+                            reinterpret_cast<void*>(&unc_newcclosure_cont));
     return 1;
 }
 
