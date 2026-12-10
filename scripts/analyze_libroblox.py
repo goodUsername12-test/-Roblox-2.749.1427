@@ -102,12 +102,9 @@ def main():
         sys.exit(1)
 
     if "--find-compiler" in sys.argv[3:]:
-        dump_range(objdump_bin, so_path, "crash_0x030e0880", 0x030e0880, 0x030e0f50, 220)
-        dump_range(objdump_bin, so_path, "crash_callers_0x0230c180", 0x0230c180, 0x0230c560, 140)
-        dump_range(objdump_bin, so_path, "lua_insert_0x023a8fc0", 0x023a8fc0, 0x023a9080, 45)
-        dump_range(objdump_bin, so_path, "lua_pushcclosurek_0x02226908", 0x02226908, 0x02226a80, 80)
-        dump_range(objdump_bin, so_path, "lua_index2addr_0x02226e80", 0x02226e80, 0x02227040, 90)
-        dump_range(objdump_bin, so_path, "luaD_throw_0x0269e134", 0x0269e134, 0x0269e240, 60)
+        dump_range(objdump_bin, so_path, "crash_0x030e0d00", 0x030e0d00, 0x030e0f60, 140)
+        dump_range(objdump_bin, so_path, "proto_deref_0x0230d400", 0x0230d400, 0x0230d600, 120)
+        dump_range(objdump_bin, so_path, "index2addr_pseudo_0x030d8ea0", 0x030d8ea0, 0x030d8f80, 60)
 
 if __name__ == "__main__":
     main()

@@ -130,7 +130,9 @@ struct LuauApi {
     void* (*luaF_newLclosure)(void* L, int nelems, void* env, void* proto) = nullptr;
     void (*luaC_barrierf)(void* L, void* o, void* v) = nullptr;
     void (*lua_error)(void* L) = nullptr;
-    void (*set_proto_caps)(void* proto, std::uint64_t caps) = nullptr;
+    void* (*script_ctx_from_state)(void* L) = nullptr;
+    const void* (*intern_caps)(void* sc, std::uint64_t caps) = nullptr;
+    void (*set_proto_caps)(void* proto, const void* caps_ptr) = nullptr;
     void (*luaD_growstack)(void* L, int n) = nullptr;
     void (*read_userdata_remapping)(void* L, int typesver, void* load_strings, std::uint8_t* remap, const char* data, std::size_t* off) = nullptr;
     void (*load_proto)(void* L, void* proto, std::uint8_t ver, std::uint8_t typesver, const std::uint8_t* remap,
@@ -183,6 +185,8 @@ struct LuauApi {
         luaF_newLclosure = reinterpret_cast<decltype(luaF_newLclosure)>(at(config::kFnLuaFNewLClosure));
         luaC_barrierf = reinterpret_cast<decltype(luaC_barrierf)>(at(config::kFnLuaCBarrierF));
         lua_error = reinterpret_cast<decltype(lua_error)>(at(config::kFnLuaError));
+        script_ctx_from_state = reinterpret_cast<decltype(script_ctx_from_state)>(at(config::kFnScriptContextFromState));
+        intern_caps = reinterpret_cast<decltype(intern_caps)>(at(config::kFnInternCaps));
         set_proto_caps = reinterpret_cast<decltype(set_proto_caps)>(at(config::kFnSetProtoCaps));
         luaD_growstack = reinterpret_cast<decltype(luaD_growstack)>(at(config::kFnLuaDGrowStack));
         read_userdata_remapping = reinterpret_cast<decltype(read_userdata_remapping)>(at(config::kFnReadUserdataRemapping));
@@ -197,7 +201,7 @@ struct LuauApi {
                 lua_createtable && lua_setfield && lua_getfield &&
                 lua_settable && lua_newthread && get_extraspace && get_sec_ctx && script_ctx_open_state &&
                 luaD_rawrunprotected && luaS_newlstr && luaF_newproto && luaF_newLclosure &&
-                luaC_barrierf && lua_error && set_proto_caps && luaD_growstack && read_userdata_remapping && load_proto;
+                luaC_barrierf && lua_error && script_ctx_from_state && intern_caps && set_proto_caps && luaD_growstack && read_userdata_remapping && load_proto;
     }
 };
 
@@ -478,8 +482,12 @@ struct EphsLoadCtx {
             return;
         }
         void* main_proto = ctx->protos_arr[main_id];
-        if (g_lua.set_proto_caps) {
-            g_lua.set_proto_caps(main_proto, kExecutorCapabilities);
+        if (g_lua.script_ctx_from_state && g_lua.intern_caps && g_lua.set_proto_caps) {
+            if (void* sc = g_lua.script_ctx_from_state(L)) {
+                if (const void* caps_ptr = g_lua.intern_caps(sc, kExecutorCapabilities)) {
+                    g_lua.set_proto_caps(main_proto, caps_ptr);
+                }
+            }
         }
 
         if ((*reinterpret_cast<const std::uint8_t*>(L) & 4u) != 0u) {
