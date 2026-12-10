@@ -7,10 +7,7 @@
 #include <cstring>
 #include <memory>
 #include <mutex>
-#include <filesystem>
-#include <fstream>
 #include <random>
-#include <system_error>
 #include <sstream>
 #include <thread>
 #include "ephs/unc_runtime.hpp" 
@@ -218,16 +215,10 @@ int get_android_sdk_int(JNIEnv* env) {
 
 bool try_writable_root(const std::string& cand) {
     if (cand.empty()) return false;
-    std::error_code ec;
-    std::filesystem::create_directories(cand + "/workspace", ec);
-    if (ec) return false;
-    const std::string probe_path = cand + "/workspace/.ephs_rw_probe";
-    std::ofstream ofs(probe_path.c_str(), std::ios::binary | std::ios::trunc);
-    if (!ofs) return false;
-    ofs << "1";
-    ofs.close();
-    std::error_code rm_ec;
-    std::filesystem::remove(probe_path, rm_ec);
+    ephs::unc::SandboxedFileSystem probe_fs(cand);
+    if (!probe_fs.ensure_initialized()) return false;
+    if (!probe_fs.write_file(".ephs_rw_probe", "1")) return false;
+    probe_fs.delete_file(".ephs_rw_probe");
     return true;
 }
 
