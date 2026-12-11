@@ -42,10 +42,18 @@ def main():
         sys.exit(1)
 
     if "--find-compiler" in sys.argv[3:]:
-        dump_range(objdump_bin, so_path, "luaM_newbig_0x030d92bc", 0x030d92bc, 0x030d9400, 90)
-        dump_range(objdump_bin, so_path, "getFlag_0x02017574", 0x02017574, 0x02017760, 110)
-        dump_range(objdump_bin, so_path, "prop_desc_0x01cf64ac", 0x01cf64ac, 0x01cf6640, 100)
-        dump_range(objdump_bin, so_path, "lua_resume_0x030e0880", 0x030e0880, 0x030e0ad0, 110)
+        dump_range(objdump_bin, so_path, "prop_reg_0x01baa4cc", 0x01baa4cc, 0x01baa640, 90)
+        dump_range(objdump_bin, so_path, "getFlag_tail_0x02017710", 0x02017710, 0x02017860, 80)
+        out = subprocess.check_output(
+            [objdump_bin, "-d", "--start-address=0x30e0e24", "--stop-address=0x30e5000", so_path],
+            stderr=subprocess.STDOUT, text=True)
+        lines = out.splitlines()
+        print("=== luaV_execute hits ===")
+        for idx, ln in enumerate(lines):
+            if "#0x30]" in ln or "230c448" in ln:
+                for j in range(max(0, idx - 6), min(len(lines), idx + 12)):
+                    print(lines[j])
+                print("---")
 
 if __name__ == "__main__":
     main()

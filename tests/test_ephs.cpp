@@ -545,6 +545,8 @@ int main() {
         CHECK(config::kUdataMetatableOffset == 0x08u);
         CHECK(config::kGlobalStateMtArrayOffset == 0x330u);
         CHECK(config::kCallInfoSize == 0x30u);
+        CHECK(config::kCallInfoBaseOffset == 0x18u);
+        CHECK(config::kGlobalStateAllGcoPagesOffset == 0x328u);
         {
             const std::string key_b64 = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=";
             const std::string iv_b64 = "AAECAwQFBgcICQoLDA0ODw==";
