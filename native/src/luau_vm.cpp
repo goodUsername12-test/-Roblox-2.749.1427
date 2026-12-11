@@ -216,10 +216,14 @@ LuauApi g_lua;
 struct LuaCallS {
     void* func;
     int nresults;
+    void* saved_namecall;
 };
 
 void ephs_f_call_noyield(void* L, void* ud) {
     auto* c = static_cast<LuaCallS*>(ud);
+    if (c->saved_namecall && stealth::is_readable_memory(L, 0x80)) {
+        *reinterpret_cast<void**>(reinterpret_cast<std::uintptr_t>(L) + config::kLuaStateNamecallOffset) = c->saved_namecall;
+    }
     g_lua.luaD_call(L, c->func, c->nresults, 0);
 }
 
@@ -236,7 +240,8 @@ int safe_lua_pcall(void* L, int nargs, int nresults) {
     if (top - stack < offset_bytes) return -1;
 
     std::uint8_t* fn_slot = top - offset_bytes;
-    LuaCallS c{fn_slot, nresults};
+    void* cur_nc = *reinterpret_cast<void* const*>(L_addr + config::kLuaStateNamecallOffset);
+    LuaCallS c{fn_slot, nresults, cur_nc};
     const std::ptrdiff_t old_top = fn_slot - stack;
     const int status = g_lua.luaD_pcall(L, &ephs_f_call_noyield, &c, old_top, 0);
 
@@ -1566,6 +1571,109 @@ int unc_rconsoleclear(void*) {
     return 0;
 }
 
+namespace {
+struct alignas(8) RbxStdStringBuf {
+    std::uint8_t raw[24]{};
+};
+
+std::string read_and_free_rbx_std_str(RbxStdStringBuf& b) {
+    std::string out;
+    if ((b.raw[0] & 1u) == 0u) {
+        const std::size_t len = static_cast<std::size_t>(b.raw[0] >> 1u);
+        if (len <= 22u) out.assign(reinterpret_cast<const char*>(&b.raw[1]), len);
+    } else {
+        const auto len = *reinterpret_cast<const std::size_t*>(&b.raw[8]);
+        const char* ptr = *reinterpret_cast<const char* const*>(&b.raw[16]);
+        if (ptr && len <= (1024u * 1024u) && stealth::is_readable_range(ptr, len)) {
+            out.assign(ptr, len);
+        }
+        if (ptr && g_lua.cpp_free) {
+            g_lua.cpp_free(const_cast<char*>(ptr));
+        }
+    }
+    return out;
+}
+
+void* lookup_flag_fvar(const std::string& name, std::uintptr_t libroblox_base) {
+    if (name.empty() || libroblox_base == 0 || !g_lua.valid || !g_lua.std_string_ctor) return nullptr;
+    if (!config::kDataFlagManagerPtr.is_ready() || !config::kFnFlagLookup.is_ready()) return nullptr;
+    auto* mgr_slot = reinterpret_cast<void* const*>(libroblox_base + *config::kDataFlagManagerPtr.rva);
+    if (!stealth::is_readable_memory(mgr_slot, sizeof(void*))) return nullptr;
+    void* mgr = *mgr_slot;
+    if (!stealth::is_readable_memory(mgr, 0x160)) return nullptr;
+
+    RbxStdStringBuf name_str{};
+    g_lua.std_string_ctor(&name_str, name.data(), name.size());
+    using FnLookup = void* (*)(void* map_ptr, void* std_str);
+    auto lookup_fn = reinterpret_cast<FnLookup>(libroblox_base + *config::kFnFlagLookup.rva);
+    void* desc = lookup_fn(reinterpret_cast<void*>(reinterpret_cast<std::uintptr_t>(mgr) + 0x140u), &name_str);
+    if ((name_str.raw[0] & 1u) != 0u) {
+        void* p = *reinterpret_cast<void**>(&name_str.raw[16]);
+        if (p && g_lua.cpp_free) g_lua.cpp_free(p);
+    }
+    if (!stealth::is_readable_memory(desc, 0x30)) return nullptr;
+    void* fvar = *reinterpret_cast<void* const*>(reinterpret_cast<std::uintptr_t>(desc) + 0x28u);
+    if (!stealth::is_readable_memory(fvar, sizeof(void*))) return nullptr;
+    return fvar;
+}
+}  // namespace
+
+int unc_getfflag(void* L) {
+    std::string name = read_lua_str(L, 1);
+    const std::uintptr_t base = g_active_engine ? g_active_engine->status().libroblox_base : 0u;
+    void* fvar = lookup_flag_fvar(name, base);
+    if (!fvar) {
+        g_lua.lua_pushnil(L);
+        return 1;
+    }
+    void* const* vt = *reinterpret_cast<void* const* const*>(fvar);
+    if (!stealth::is_readable_memory(vt, 0x78)) {
+        g_lua.lua_pushnil(L);
+        return 1;
+    }
+    using FnIsReadable = bool (*)(void*);
+    using FnGetStr = RbxStdStringBuf (*)(void*);
+    auto is_readable = reinterpret_cast<FnIsReadable>(vt[0x60 / 8]);
+    auto get_str = reinterpret_cast<FnGetStr>(vt[0x68 / 8]);
+    if (!is_readable || !get_str || !is_readable(fvar)) {
+        g_lua.lua_pushnil(L);
+        return 1;
+    }
+    RbxStdStringBuf val_buf = get_str(fvar);
+    std::string val = read_and_free_rbx_std_str(val_buf);
+    g_lua.lua_pushlstring(L, val.data(), val.size());
+    return 1;
+}
+
+int unc_getfflagtype(void* L) {
+    std::string name = read_lua_str(L, 1);
+    const std::uintptr_t base = g_active_engine ? g_active_engine->status().libroblox_base : 0u;
+    void* fvar = lookup_flag_fvar(name, base);
+    if (!fvar) {
+        g_lua.lua_pushnil(L);
+        return 1;
+    }
+    void* const* vt = *reinterpret_cast<void* const* const*>(fvar);
+    if (!stealth::is_readable_memory(vt, 0x78)) {
+        g_lua.lua_pushnil(L);
+        return 1;
+    }
+    using FnGetType = int (*)(void*);
+    auto get_type = reinterpret_cast<FnGetType>(vt[0x10 / 8]);
+    if (!get_type) {
+        g_lua.lua_pushnil(L);
+        return 1;
+    }
+    const int t = get_type(fvar);
+    // Verified at 0x202447c (cmp w0, #2 -> int); verify bool/string values with probe
+    const char* label = "unknown";
+    if (t == 0 || t == 1) label = "flag";
+    else if (t == 2) label = "int";
+    else if (t == 3 || t == 4) label = "string";
+    g_lua.lua_pushstring(L, label);
+    return 1;
+}
+
 int unc_setclipboard(void* L) {
     std::string txt = read_lua_str(L, 1);
     android::set_clipboard_text(txt);
@@ -2030,7 +2138,7 @@ bool visit_gco_cb(void* raw_ctx, void*, void* gco) {
     auto* ctx = static_cast<GcVisitCtx*>(raw_ctx);
     if (!ctx || !ctx->out || !gco || ctx->out->size() >= 65536u) return false;
     const auto addr = reinterpret_cast<std::uintptr_t>(gco);
-    const std::uint8_t tt = *reinterpret_cast<const std::uint8_t*>(addr);
+    const std::uint8_t tt = *reinterpret_cast<const std::uint8_t*>(addr + 1u);
     if (tt == 6u && (ctx->want_mask & 1u)) {
         ctx->out->emplace_back(tt, gco);
     } else if (tt == 7u && (ctx->want_mask & 2u)) {
@@ -3042,6 +3150,8 @@ void register_unc_environment(void* L) {
     register_genv_fn(L, "rconsoleclear", &unc_rconsoleclear);
     register_genv_fn(L, "rconsolesettitle", &unc_rconsoleclear);
     register_genv_fn(L, "rconsoledestroy", &unc_rconsoleclear);
+    register_genv_fn(L, "getfflag", &unc_getfflag);
+    register_genv_fn(L, "getfflagtype", &unc_getfflagtype);
     register_genv_fn(L, "setclipboard", &unc_setclipboard);
     register_genv_fn(L, "cleardrawcache", &unc_cleardrawcache);
     register_genv_fn(L, "isrenderobj", &unc_isrenderobj);

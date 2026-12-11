@@ -38,16 +38,16 @@ def main():
         (0x030d79f8, "stp\tx29, x30"),
         (0x023248d4, "stp\tx29, x30"),
         (0x030d9c80, "stp\tx29, x30"),
+        (0x01f46914, "stp\tx29, x30"),
     ]
     if not all(check_first_insn(objdump_bin, so_path, va, sub) for va, sub in checks):
         sys.exit(1)
 
     if "--find-compiler" in sys.argv[3:]:
-        dump_range(objdump_bin, so_path, "luaD_precall_head", 0x0230c448, 0x0230c4e8, 50)
-        dump_range(objdump_bin, so_path, "luaV_exec_230c680", 0x0230c680, 0x0230c740, 50)
-        dump_range(objdump_bin, so_path, "flag_lookup_1f46914", 0x01f46914, 0x01f46a40, 80)
-        dump_range(objdump_bin, so_path, "getFInt_body_20243a0", 0x020243a0, 0x020244e0, 85)
-        dump_range(objdump_bin, so_path, "prop_desc_1ba2cc0", 0x01ba2cc0, 0x01ba2e40, 95)
+        dump_range(objdump_bin, so_path, "getFlag_tail_2017700", 0x02017700, 0x02017860, 85)
+        dump_range(objdump_bin, so_path, "getFString_body_2373a20", 0x02373a20, 0x02373b60, 75)
+        dump_range(objdump_bin, so_path, "luaD_pcall_2307a90", 0x02307a90, 0x02307c20, 90)
+        dump_range(objdump_bin, so_path, "debug_getinfo_23a8fc0", 0x023a8e00, 0x023a9100, 100)
 
 if __name__ == "__main__":
     main()
