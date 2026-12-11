@@ -3129,7 +3129,10 @@ struct FastVmHooks {
     LuaCFunction idx_fn = nullptr;
     void* newidx_cl = nullptr;
     LuaCFunction newidx_fn = nullptr;
+    void* sig_idx_cl = nullptr;
+    LuaCFunction sig_idx_fn = nullptr;
 };
+LuaCFunction g_orig_sig_idx_fn = nullptr;
 constexpr std::size_t kMaxFastVmSlots = 8u;
 FastVmHooks g_vm_hooks[kMaxFastVmSlots]{};
 LuaCFunction g_orig_game_nc_fn = nullptr;
@@ -3333,8 +3336,21 @@ int unc_fast_game_newindex(void* L) {
     return call_orig_cclosure_fast(L, vm && vm->newidx_fn ? vm->newidx_fn : g_orig_game_newidx_fn, vm ? vm->newidx_cl : nullptr);
 }
 
+int unc_fast_sig_index(void* L) {
+    FastVmHooks* vm = find_vm_hooks(L);
+    if (is_executor_thread(L) && g_lua.lua_gettop(L) >= 2 && g_lua.lua_type(L, 2) == kLuaTString) {
+        std::string k = read_lua_str(L, 2);
+        if (k == "Connect" || k == "connect" || k == "Once") {
+            g_lua.lua_getfield(L, kLuaRegistryIndex, k == "Once" ? "_EPHS_SIG_ONCE_FN" : "_EPHS_SIG_CONN_FN");
+            if (g_lua.lua_type(L, -1) == kLuaTFunction) return 1;
+            g_lua.lua_settop(L, -2);
+        }
+    }
+    return call_orig_cclosure_fast(L, vm && vm->sig_idx_fn ? vm->sig_idx_fn : g_orig_sig_idx_fn, vm ? vm->sig_idx_cl : nullptr);
+}
+
 int unc_install_fast_hooks(void* L) {
-    if (g_lua.lua_gettop(L) < 5) return 0;
+    if (g_lua.lua_gettop(L) < 7) return 0;
     FastVmHooks* vm = get_or_alloc_vm_hooks(L);
     std::uintptr_t reg_tbl = 0;
     std::uint8_t reg_ro = 0;
@@ -3368,6 +3384,8 @@ int unc_install_fast_hooks(void* L) {
     g_lua.lua_pushvalue(L, 3); g_lua.lua_setfield(L, kLuaRegistryIndex, "_EPHS_HTTPGET_FN");
     g_lua.lua_pushvalue(L, 4); g_lua.lua_setfield(L, kLuaRegistryIndex, "_EPHS_RENDERSTEP_CB");
     g_lua.lua_pushvalue(L, 5); g_lua.lua_setfield(L, kLuaRegistryIndex, "_EPHS_CB_TRACK");
+    g_lua.lua_pushvalue(L, 6); g_lua.lua_setfield(L, kLuaRegistryIndex, "_EPHS_SIG_CONN_FN");
+    g_lua.lua_pushvalue(L, 7); g_lua.lua_setfield(L, kLuaRegistryIndex, "_EPHS_SIG_ONCE_FN");
 
     auto install_slot = [&](int obj_idx, const char* mm, const char* reg_orig,
                             LuaCFunction fast_fn, LuaCFunction& orig_global,
@@ -3409,6 +3427,7 @@ int unc_install_fast_hooks(void* L) {
         install_slot(1, "__namecall", "_EPHS_ORIG_GAME_NC", &unc_fast_game_namecall, g_orig_game_nc_fn, vm->nc_fn, vm->nc_cl);
         install_slot(1, "__index", "_EPHS_ORIG_GAME_IDX", &unc_fast_game_index, g_orig_game_idx_fn, vm->idx_fn, vm->idx_cl);
         install_slot(1, "__newindex", "_EPHS_ORIG_GAME_NEWIDX", &unc_fast_game_newindex, g_orig_game_newidx_fn, vm->newidx_fn, vm->newidx_cl);
+        install_slot(2, "__index", "_EPHS_ORIG_SIG_IDX", &unc_fast_sig_index, g_orig_sig_idx_fn, vm->sig_idx_fn, vm->sig_idx_cl);
     }
     if (reg_tbl) *reinterpret_cast<std::uint8_t*>(reg_tbl + config::kTableReadOnlyOffset) = reg_ro;
     return 0;
@@ -4290,7 +4309,7 @@ pcall(function()
         local real_connect = probe.Connect
         local real_once = probe.Once
         if type(real_connect) == "function" then
-            sig_conn_wrap = genv.newcclosure(function(sig, fn)
+            sig_conn_wrap = mark_exec(function(sig, fn)
                 local entry_ref
                 local wrapper = function(...)
                     if entry_ref and not entry_ref.Enabled then return end
@@ -4302,7 +4321,7 @@ pcall(function()
             end)
         end
         if type(real_once) == "function" then
-            sig_once_wrap = genv.newcclosure(function(sig, fn)
+            sig_once_wrap = mark_exec(function(sig, fn)
                 local entry_ref
                 local wrapper = function(...)
                     if entry_ref and not entry_ref.Enabled then return end
