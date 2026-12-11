@@ -1695,36 +1695,6 @@ int unc_nc_diag(void* L) {
     return 1;
 }
 
-int unc_set_raw_mm(void* L) {
-    if (g_lua.lua_gettop(L) < 3) return 0;
-    void* tv = g_lua.lua_index2addr(L, 1);
-    std::string mm = read_lua_str(L, 2);
-    if (mm.empty() || !stealth::is_readable_memory(tv, 16)) return 0;
-    const int tt = *reinterpret_cast<const int*>(reinterpret_cast<std::uintptr_t>(tv) + 0x0c);
-    void* mt = nullptr;
-    if (tt == kLuaTTable) {
-        void* t = *reinterpret_cast<void**>(tv);
-        if (stealth::is_readable_memory(t, 0x30))
-            mt = *reinterpret_cast<void* const*>(reinterpret_cast<std::uintptr_t>(t) + config::kTableMetatableOffset);
-    } else if (tt == 8) {
-        void* ud = *reinterpret_cast<void**>(tv);
-        if (stealth::is_readable_memory(ud, 0x18))
-            mt = *reinterpret_cast<void* const*>(reinterpret_cast<std::uintptr_t>(ud) + config::kUdataMetatableOffset);
-    }
-    if (!stealth::is_readable_memory(mt, 0x30)) return 0;
-    const auto mt_addr = reinterpret_cast<std::uintptr_t>(mt);
-    auto* fl = reinterpret_cast<std::uint8_t*>(mt_addr + config::kTableReadOnlyOffset);
-    const std::uint8_t prev = *fl;
-    *fl = static_cast<std::uint8_t>(prev & ~0x03u);
-    *reinterpret_cast<std::uint8_t*>(mt_addr + 0x06u) = 0u;
-    push_raw_gcobj(L, kLuaTTable, mt);
-    g_lua.lua_pushvalue(L, 3);
-    g_lua.lua_setfield(L, -2, mm.c_str());
-    g_lua.lua_settop(L, -2);
-    *fl = static_cast<std::uint8_t>(prev & ~0x02u);
-    return 0;
-}
-
 int unc_mt_flags(void* L) {
     void* tv = g_lua.lua_index2addr(L, 1);
     std::string out = "not_table";
@@ -2408,6 +2378,36 @@ int unc_debug_getproto_active(void* L) {
         }
     }
     return 1;
+}
+
+int unc_set_raw_mm(void* L) {
+    if (g_lua.lua_gettop(L) < 3) return 0;
+    void* tv = g_lua.lua_index2addr(L, 1);
+    std::string mm = read_lua_str(L, 2);
+    if (mm.empty() || !stealth::is_readable_memory(tv, 16)) return 0;
+    const int tt = *reinterpret_cast<const int*>(reinterpret_cast<std::uintptr_t>(tv) + 0x0c);
+    void* mt = nullptr;
+    if (tt == kLuaTTable) {
+        void* t = *reinterpret_cast<void**>(tv);
+        if (stealth::is_readable_memory(t, 0x30))
+            mt = *reinterpret_cast<void* const*>(reinterpret_cast<std::uintptr_t>(t) + config::kTableMetatableOffset);
+    } else if (tt == 8) {
+        void* ud = *reinterpret_cast<void**>(tv);
+        if (stealth::is_readable_memory(ud, 0x18))
+            mt = *reinterpret_cast<void* const*>(reinterpret_cast<std::uintptr_t>(ud) + config::kUdataMetatableOffset);
+    }
+    if (!stealth::is_readable_memory(mt, 0x30)) return 0;
+    const auto mt_addr = reinterpret_cast<std::uintptr_t>(mt);
+    auto* fl = reinterpret_cast<std::uint8_t*>(mt_addr + config::kTableReadOnlyOffset);
+    const std::uint8_t prev = *fl;
+    *fl = static_cast<std::uint8_t>(prev & ~0x03u);
+    *reinterpret_cast<std::uint8_t*>(mt_addr + 0x06u) = 0u;
+    push_raw_gcobj(L, kLuaTTable, mt);
+    g_lua.lua_pushvalue(L, 3);
+    g_lua.lua_setfield(L, -2, mm.c_str());
+    g_lua.lua_settop(L, -2);
+    *fl = static_cast<std::uint8_t>(prev & ~0x02u);
+    return 0;
 }
 
 int unc_debug_getproto(void* L) {
