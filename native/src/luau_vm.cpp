@@ -1695,6 +1695,36 @@ int unc_nc_diag(void* L) {
     return 1;
 }
 
+int unc_set_raw_mm(void* L) {
+    if (g_lua.lua_gettop(L) < 3) return 0;
+    void* tv = g_lua.lua_index2addr(L, 1);
+    std::string mm = read_lua_str(L, 2);
+    if (mm.empty() || !stealth::is_readable_memory(tv, 16)) return 0;
+    const int tt = *reinterpret_cast<const int*>(reinterpret_cast<std::uintptr_t>(tv) + 0x0c);
+    void* mt = nullptr;
+    if (tt == kLuaTTable) {
+        void* t = *reinterpret_cast<void**>(tv);
+        if (stealth::is_readable_memory(t, 0x30))
+            mt = *reinterpret_cast<void* const*>(reinterpret_cast<std::uintptr_t>(t) + config::kTableMetatableOffset);
+    } else if (tt == 8) {
+        void* ud = *reinterpret_cast<void**>(tv);
+        if (stealth::is_readable_memory(ud, 0x18))
+            mt = *reinterpret_cast<void* const*>(reinterpret_cast<std::uintptr_t>(ud) + config::kUdataMetatableOffset);
+    }
+    if (!stealth::is_readable_memory(mt, 0x30)) return 0;
+    const auto mt_addr = reinterpret_cast<std::uintptr_t>(mt);
+    auto* fl = reinterpret_cast<std::uint8_t*>(mt_addr + config::kTableReadOnlyOffset);
+    const std::uint8_t prev = *fl;
+    *fl = static_cast<std::uint8_t>(prev & ~0x03u);
+    *reinterpret_cast<std::uint8_t*>(mt_addr + 0x06u) = 0u;
+    push_raw_gcobj(L, kLuaTTable, mt);
+    g_lua.lua_pushvalue(L, 3);
+    g_lua.lua_setfield(L, -2, mm.c_str());
+    g_lua.lua_settop(L, -2);
+    *fl = static_cast<std::uint8_t>(prev & ~0x02u);
+    return 0;
+}
+
 int unc_mt_flags(void* L) {
     void* tv = g_lua.lua_index2addr(L, 1);
     std::string out = "not_table";
@@ -3303,6 +3333,7 @@ void register_unc_environment(void* L) {
     register_genv_fn(L, "__ephs_flag_diag", &unc_flag_diag);
     register_genv_fn(L, "__ephs_nc_diag", &unc_nc_diag);
     register_genv_fn(L, "__ephs_mt_flags", &unc_mt_flags);
+    register_genv_fn(L, "__ephs_set_raw_mm", &unc_set_raw_mm);
     register_genv_fn(L, "getclipboard", &unc_getclipboard);
     register_genv_fn(L, "queue_on_teleport", &unc_queue_on_teleport);
     register_genv_fn(L, "queueonteleport", &unc_queue_on_teleport);
@@ -3520,14 +3551,21 @@ genv.newlclosure = function(fn)
     assert(type(fn) == "function", "newlclosure expects a function")
     return mark_exec(function(...) return fn(...) end)
 end
+local set_raw_mm_n = genv.__ephs_set_raw_mm
+genv.__ephs_set_raw_mm = nil
 genv.hookmetamethod = function(obj, mm, hook)
     local mt = genv.getrawmetatable(obj)
     if type(mt) ~= "table" then return nil end
-    local was_ro = genv.isreadonly(mt)
-    genv.setreadonly(mt, false)
     local old = mt[mm]
-    mt[mm] = genv.newcclosure(hook)
-    genv.setreadonly(mt, was_ro)
+    local wrapped = genv.newcclosure(hook)
+    if set_raw_mm_n then
+        set_raw_mm_n(obj, mm, wrapped)
+    else
+        local was_ro = genv.isreadonly(mt)
+        genv.setreadonly(mt, false)
+        mt[mm] = wrapped
+        genv.setreadonly(mt, was_ro)
+    end
     return old
 end
 

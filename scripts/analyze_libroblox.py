@@ -10,7 +10,7 @@ def check_first_insn(objdump_bin: str, so_path: str, va: int, expected_sub: str)
     print(f"CHECK 0x{va:08x} ({expected_sub}): {'OK' if ok else 'FAIL'}")
     return ok
 
-def dump_range(objdump_bin: str, so_path: str, title: str, start: int, stop: int, max_lines: int = 90) -> None:
+def dump_range(objdump_bin: str, so_path: str, title: str, start: int, stop: int, max_lines: int = 100) -> None:
     print(f"=== {title} (0x{start:x}..0x{stop:x}) ===")
     out = subprocess.check_output(
         [objdump_bin, "-d", f"--start-address=0x{start:x}", f"--stop-address=0x{stop:x}", so_path],
@@ -39,16 +39,17 @@ def main():
         (0x023248d4, "stp\tx29, x30"),
         (0x030d9c80, "stp\tx29, x30"),
         (0x01f46914, "stp\tx29, x30"),
+        (0x021af3d0, "sub\tsp, sp"),
     ]
     if not all(check_first_insn(objdump_bin, so_path, va, sub) for va, sub in checks):
         sys.exit(1)
 
     if "--find-compiler" in sys.argv[3:]:
-        dump_range(objdump_bin, so_path, "OP_CALL_30e1298", 0x030e1298, 0x030e1420, 95)
-        dump_range(objdump_bin, so_path, "findPropDesc_21af3d0", 0x021af3d0, 0x021af4d0, 75)
-        dump_range(objdump_bin, so_path, "prop_23774a0", 0x023774a0, 0x023775a0, 65)
-        dump_range(objdump_bin, so_path, "setFlag_202a8e4", 0x0202a8e4, 0x0202aad0, 110)
-        dump_range(objdump_bin, so_path, "dbg_2397864", 0x02397864, 0x02397a40, 110)
+        dump_range(objdump_bin, so_path, "udata_to_inst_230d8d4", 0x0230d8d4, 0x0230d9b0, 60)
+        dump_range(objdump_bin, so_path, "prop_entry_2377170", 0x02377170, 0x02377210, 50)
+        dump_range(objdump_bin, so_path, "findPropBuckets_21af4d0", 0x021af4d0, 0x021af640, 95)
+        dump_range(objdump_bin, so_path, "auxgetinfo_236fbe0", 0x0236fbe0, 0x0236fe80, 140)
+        dump_range(objdump_bin, so_path, "flag_set_2017200", 0x02017200, 0x02017570, 140)
 
 if __name__ == "__main__":
     main()
