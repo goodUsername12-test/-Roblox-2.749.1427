@@ -44,12 +44,12 @@ def main():
         sys.exit(1)
 
     if "--find-compiler" in sys.argv[3:]:
-        dump_range(objdump_bin, so_path, "OP_NAMECALL_entry", 0x030e2220, 0x030e2330, 75)
-        dump_range(objdump_bin, so_path, "auxgetinfo_236f794", 0x0236f794, 0x0236f9c0, 120)
-        dump_range(objdump_bin, so_path, "prop_b1_24c9840", 0x024c9840, 0x024c9b40, 130)
-        dump_range(objdump_bin, so_path, "prop_b2_252e6c0", 0x0252e6c0, 0x0252e7c0, 60)
-        dump_range(objdump_bin, so_path, "flag_caller_20294a0", 0x020294a0, 0x02029600, 80)
-        dump_range(objdump_bin, so_path, "flag_caller_202a590", 0x0202a590, 0x0202a6e0, 80)
+        dump_range(objdump_bin, so_path, "funcinfo_236fa30", 0x0236fa30, 0x0236fc20, 110)
+        dump_range(objdump_bin, so_path, "prop_2083e60", 0x02083e60, 0x02083f20, 50)
+        dump_range(objdump_bin, so_path, "prop_236dbb0", 0x0236dbb0, 0x0236dcb0, 70)
+        dump_range(objdump_bin, so_path, "prop_23771e0", 0x023771e0, 0x023772e0, 70)
+        dump_range(objdump_bin, so_path, "setFlag_202a6a0", 0x0202a6a0, 0x0202a8b0, 120)
+        dump_range(objdump_bin, so_path, "flag_202c5a0", 0x0202c5a0, 0x0202c700, 80)
 
 if __name__ == "__main__":
     main()
