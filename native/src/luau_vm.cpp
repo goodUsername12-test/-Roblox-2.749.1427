@@ -271,6 +271,9 @@ std::mutex g_vm_mu;
 std::vector<TrackedScState> g_tracked_scs;
 thread_local bool g_in_executor_call = false;
 thread_local std::vector<std::pair<void*, void*>> g_nc_stack;
+std::mutex g_diag2_mu;
+std::string g_last_flag_diag = "none";
+std::string g_last_nc_diag = "none";
 
 // Replaced by Luau 0.749 compiler + unsigned ephs_luau_load
 
@@ -1527,6 +1530,11 @@ int unc_newcclosure_trampoline(void* L) {
         bool pushed = false;
         ~NcGuard() { if (pushed && !g_nc_stack.empty()) g_nc_stack.pop_back(); }
     } nc_guard;
+    {
+        std::lock_guard<std::mutex> lk(g_diag2_mu);
+        g_last_nc_diag = "tramp_nc=" + std::to_string(reinterpret_cast<std::uintptr_t>(entry_nc)) +
+                         " argc=" + std::to_string(argc);
+    }
     if (entry_nc) {
         g_nc_stack.emplace_back(L, entry_nc);
         nc_guard.pushed = true;
@@ -1619,29 +1627,72 @@ std::string read_and_free_rbx_std_str(RbxStdStringBuf& b) {
 }
 
 void* lookup_flag_fvar(const std::string& name, std::uintptr_t libroblox_base) {
-    if (name.empty() || libroblox_base == 0 || !g_lua.valid || !g_lua.std_string_ctor) return nullptr;
-    if (!config::kDataFlagManagerPtr.is_ready() || !config::kFnFlagLookup.is_ready()) return nullptr;
+    auto set_d = [](const std::string& s) {
+        std::lock_guard<std::mutex> lk(g_diag2_mu);
+        g_last_flag_diag = s;
+    };
+    if (name.empty() || libroblox_base == 0 || !g_lua.valid || !g_lua.std_string_ctor) {
+        set_d("pre_fail base=" + std::to_string(libroblox_base));
+        return nullptr;
+    }
+    if (!config::kDataFlagManagerPtr.is_ready() || !config::kFnFlagLookup.is_ready()) {
+        set_d("cfg_not_ready");
+        return nullptr;
+    }
     auto* mgr_slot = reinterpret_cast<void* const*>(libroblox_base + *config::kDataFlagManagerPtr.rva);
-    if (!stealth::is_readable_memory(mgr_slot, sizeof(void*))) return nullptr;
+    if (!stealth::is_readable_memory(mgr_slot, sizeof(void*))) {
+        set_d("mgr_slot_unread");
+        return nullptr;
+    }
     void* mgr = *mgr_slot;
-    if (!stealth::is_readable_memory(mgr, 0x160)) return nullptr;
+    if (!stealth::is_readable_memory(mgr, 0x160)) {
+        set_d("mgr_unread ptr=" + std::to_string(reinterpret_cast<std::uintptr_t>(mgr)));
+        return nullptr;
+    }
 
     RbxStdStringBuf name_str{};
     g_lua.std_string_ctor(&name_str, name.data(), name.size());
     using FnLookup = void* (*)(void* map_ptr, void* std_str);
     auto lookup_fn = reinterpret_cast<FnLookup>(libroblox_base + *config::kFnFlagLookup.rva);
-    void* desc = lookup_fn(reinterpret_cast<void*>(reinterpret_cast<std::uintptr_t>(mgr) + 0x140u), &name_str);
-    if (!desc) {
-        desc = lookup_fn(mgr, &name_str);
-    }
+    void* desc140 = lookup_fn(reinterpret_cast<void*>(reinterpret_cast<std::uintptr_t>(mgr) + 0x140u), &name_str);
+    void* desc0 = desc140 ? desc140 : lookup_fn(mgr, &name_str);
     if ((name_str.raw[0] & 1u) != 0u) {
         void* p = *reinterpret_cast<void**>(&name_str.raw[16]);
         if (p && g_lua.cpp_free) g_lua.cpp_free(p);
     }
-    if (!stealth::is_readable_memory(desc, 0x30)) return nullptr;
-    void* fvar = *reinterpret_cast<void* const*>(reinterpret_cast<std::uintptr_t>(desc) + 0x28u);
-    if (!stealth::is_readable_memory(fvar, sizeof(void*))) return nullptr;
+    if (!stealth::is_readable_memory(desc0, 0x30)) {
+        set_d("desc_null mgr=" + std::to_string(reinterpret_cast<std::uintptr_t>(mgr)) +
+              " d140=" + std::to_string(reinterpret_cast<std::uintptr_t>(desc140)) +
+              " d0=" + std::to_string(reinterpret_cast<std::uintptr_t>(desc0)));
+        return nullptr;
+    }
+    void* fvar = *reinterpret_cast<void* const*>(reinterpret_cast<std::uintptr_t>(desc0) + 0x28u);
+    if (!stealth::is_readable_memory(fvar, sizeof(void*))) {
+        set_d("fvar_unread ptr=" + std::to_string(reinterpret_cast<std::uintptr_t>(fvar)));
+        return nullptr;
+    }
+    set_d("ok fvar=" + std::to_string(reinterpret_cast<std::uintptr_t>(fvar)));
     return fvar;
+}
+
+int unc_flag_diag(void* L) {
+    std::string s;
+    {
+        std::lock_guard<std::mutex> lk(g_diag2_mu);
+        s = g_last_flag_diag;
+    }
+    g_lua.lua_pushlstring(L, s.data(), s.size());
+    return 1;
+}
+
+int unc_nc_diag(void* L) {
+    std::string s;
+    {
+        std::lock_guard<std::mutex> lk(g_diag2_mu);
+        s = g_last_nc_diag;
+    }
+    g_lua.lua_pushlstring(L, s.data(), s.size());
+    return 1;
 }
 }  // namespace
 
@@ -3206,6 +3257,8 @@ void register_unc_environment(void* L) {
     register_genv_fn(L, "__ephs_re_replace", &unc_regex_replace);
     register_genv_fn(L, "__ephs_install_fast_hooks", &unc_install_fast_hooks);
     register_genv_fn(L, "__ephs_http_diag", &unc_http_diag);
+    register_genv_fn(L, "__ephs_flag_diag", &unc_flag_diag);
+    register_genv_fn(L, "__ephs_nc_diag", &unc_nc_diag);
     register_genv_fn(L, "getclipboard", &unc_getclipboard);
     register_genv_fn(L, "queue_on_teleport", &unc_queue_on_teleport);
     register_genv_fn(L, "queueonteleport", &unc_queue_on_teleport);
