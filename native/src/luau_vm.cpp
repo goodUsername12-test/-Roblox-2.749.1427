@@ -127,6 +127,8 @@ struct LuauApi {
     int (*luaD_rawrunprotected)(void* L, FnLuaPFunc func, void* ud) = nullptr;
     void* (*luaM_new_)(void* L, std::size_t nbytes, std::uint8_t memcat) = nullptr;
     void (*luaM_free_)(void* L, void* ptr, std::size_t osize, std::uint8_t memcat) = nullptr;
+    using FnVisitGcoCb = bool (*)(void* ctx, void* page, void* gco);
+    void (*luaM_visitgco)(void* L, void* ctx, FnVisitGcoCb cb) = nullptr;
     void* (*luaS_newlstr)(void* L, const char* str, std::size_t len) = nullptr;
     void* (*luaF_newproto)(void* L) = nullptr;
     void* (*luaF_newLclosure)(void* L, int nelems, void* env, void* proto) = nullptr;
@@ -183,6 +185,7 @@ struct LuauApi {
         luaD_rawrunprotected = reinterpret_cast<decltype(luaD_rawrunprotected)>(at(config::kFnLuaDRawRunProtected));
         luaM_new_ = reinterpret_cast<decltype(luaM_new_)>(at(config::kFnLuaMNew));
         luaM_free_ = reinterpret_cast<decltype(luaM_free_)>(at(config::kFnLuaMFree));
+        luaM_visitgco = reinterpret_cast<decltype(luaM_visitgco)>(at(config::kFnLuaMVisitGco));
         luaS_newlstr = reinterpret_cast<decltype(luaS_newlstr)>(at(config::kFnLuaSNewLStr));
         luaF_newproto = reinterpret_cast<decltype(luaF_newproto)>(at(config::kFnLuaFNewProto));
         luaF_newLclosure = reinterpret_cast<decltype(luaF_newLclosure)>(at(config::kFnLuaFNewLClosure));
@@ -862,7 +865,14 @@ int unc_setreadonly(void* L) {
         *reinterpret_cast<const int*>(reinterpret_cast<std::uintptr_t>(tv) + 0x0c) == kLuaTTable) {
         const std::uintptr_t tbl = *reinterpret_cast<const std::uintptr_t*>(tv);
         if (stealth::is_readable_memory(reinterpret_cast<const void*>(tbl), config::kTableReadOnlyOffset + 1)) {
-            *reinterpret_cast<std::uint8_t*>(tbl + config::kTableReadOnlyOffset) = read_lua_bool(L, 2) ? 1 : 0;
+            auto* flags = reinterpret_cast<std::uint8_t*>(tbl + config::kTableReadOnlyOffset);
+            const bool make_ro = read_lua_bool(L, 2);
+            // Clear bit 1 (0x02 Roblox fast-TM-array bypass) when unlocking so hash metamethod edits take effect
+            if (make_ro) {
+                *flags = static_cast<std::uint8_t>((*flags & ~0x02u) | 0x01u);
+            } else {
+                *flags = static_cast<std::uint8_t>(*flags & ~0x03u);
+            }
         }
     }
     return 0;
@@ -875,7 +885,7 @@ int unc_isreadonly(void* L) {
         *reinterpret_cast<const int*>(reinterpret_cast<std::uintptr_t>(tv) + 0x0c) == kLuaTTable) {
         const std::uintptr_t tbl = *reinterpret_cast<const std::uintptr_t*>(tv);
         if (stealth::is_readable_memory(reinterpret_cast<const void*>(tbl), config::kTableReadOnlyOffset + 1)) {
-            ro = (*reinterpret_cast<const std::uint8_t*>(tbl + config::kTableReadOnlyOffset) != 0);
+            ro = ((*reinterpret_cast<const std::uint8_t*>(tbl + config::kTableReadOnlyOffset) & 0x01u) != 0u);
         }
     }
     g_lua.lua_pushboolean(L, ro ? 1 : 0);
@@ -2011,75 +2021,32 @@ int unc_debug_getprotos(void* L) {
 
 
 namespace {
+struct GcVisitCtx {
+    std::uint8_t want_mask = 0;
+    std::vector<std::pair<std::uint8_t, void*>>* out = nullptr;
+};
+
+bool visit_gco_cb(void* raw_ctx, void*, void* gco) {
+    auto* ctx = static_cast<GcVisitCtx*>(raw_ctx);
+    if (!ctx || !ctx->out || !gco || ctx->out->size() >= 65536u) return false;
+    const auto addr = reinterpret_cast<std::uintptr_t>(gco);
+    const std::uint8_t tt = *reinterpret_cast<const std::uint8_t*>(addr);
+    if (tt == 6u && (ctx->want_mask & 1u)) {
+        ctx->out->emplace_back(tt, gco);
+    } else if (tt == 7u && (ctx->want_mask & 2u)) {
+        const std::uint8_t is_c = *reinterpret_cast<const std::uint8_t*>(addr + config::kClosureIsCOffset);
+        if (is_c <= 1u) ctx->out->emplace_back(tt, gco);
+    } else if (tt == 9u && (ctx->want_mask & 4u)) {
+        ctx->out->emplace_back(tt, gco);
+    }
+    return false;
+}
+
 void collect_gc_objects(void* L, std::uint8_t want_tt_mask, std::vector<std::pair<std::uint8_t, void*>>& out) {
     out.clear();
-    if (!L || !stealth::is_readable_memory(L, 0x80)) return;
-    void* global = *reinterpret_cast<void* const*>(reinterpret_cast<std::uintptr_t>(L) + config::kLuaStateGlobalOffset);
-    if (!stealth::is_readable_memory(global, config::kGlobalStateAllGcoPagesOffset + sizeof(void*))) return;
-    const auto g_addr = reinterpret_cast<std::uintptr_t>(global);
-
-    std::vector<void*> roots;
-    roots.reserve(10);
-    roots.push_back(*reinterpret_cast<void* const*>(g_addr + config::kGlobalStateAllGcoPagesOffset));
-    if (stealth::is_readable_memory(reinterpret_cast<const void*>(g_addr + 0x4b0u), sizeof(void*))) {
-        roots.push_back(*reinterpret_cast<void* const*>(g_addr + 0x4b0u));
-    }
-    for (std::uintptr_t i = 0; i < 8u; ++i) {
-        const std::uintptr_t off = 0x2dc0u + i * 0x150u + 0x140u;
-        if (stealth::is_readable_memory(reinterpret_cast<const void*>(g_addr + off), sizeof(void*))) {
-            roots.push_back(*reinterpret_cast<void* const*>(g_addr + off));
-        }
-    }
-
-    std::unordered_set<std::uintptr_t> visited_pages;
-    std::unordered_set<std::uintptr_t> free_blocks;
-    for (void* root_page : roots) {
-    void* page = root_page;
-    for (int p_iter = 0; p_iter < 16384 && page; ++p_iter) {
-        const auto p_addr = reinterpret_cast<std::uintptr_t>(page);
-        if (!visited_pages.insert(p_addr).second) break;
-        if (!stealth::is_readable_memory(page, config::kLuaPageDataOffset + 8u)) break;
-
-        void* next_page = *reinterpret_cast<void* const*>(p_addr + config::kLuaPageNextOffset);
-        const std::int32_t pagesize = *reinterpret_cast<const std::int32_t*>(p_addr + config::kLuaPageSizeOffset);
-        const std::int32_t blocksize = *reinterpret_cast<const std::int32_t*>(p_addr + config::kLuaPageBlockSizeOffset);
-        void* freelist = *reinterpret_cast<void* const*>(p_addr + config::kLuaPageFreeListOffset);
-        const std::int32_t free_next = *reinterpret_cast<const std::int32_t*>(p_addr + config::kLuaPageFreeNextOffset);
-        const std::int32_t busy_blocks = *reinterpret_cast<const std::int32_t*>(p_addr + config::kLuaPageBusyBlocksOffset);
-
-        if (busy_blocks > 0 && blocksize >= 16 && pagesize >= static_cast<std::int32_t>(config::kLuaPageDataOffset) + blocksize &&
-            pagesize <= 0x100000 && stealth::is_readable_range(page, static_cast<std::size_t>(pagesize))) {
-            free_blocks.clear();
-            void* fn = freelist;
-            for (int f_iter = 0; f_iter < 2048 && fn; ++f_iter) {
-                const auto f_addr = reinterpret_cast<std::uintptr_t>(fn);
-                if (f_addr < p_addr + config::kLuaPageDataOffset || f_addr >= p_addr + static_cast<std::uintptr_t>(pagesize)) break;
-                if (!free_blocks.insert(f_addr).second) break;
-                if (!stealth::is_readable_memory(fn, 16)) break;
-                fn = *reinterpret_cast<void* const*>(f_addr + 0x08);
-            }
-            const std::int32_t data_bytes = pagesize - static_cast<std::int32_t>(config::kLuaPageDataOffset);
-            const std::uintptr_t data_base = p_addr + config::kLuaPageDataOffset;
-            for (std::int32_t off = 0; off + blocksize <= data_bytes; off += blocksize) {
-                if (free_next >= 0 && off <= free_next) continue;
-                const std::uintptr_t obj_addr = data_base + static_cast<std::uintptr_t>(off);
-                if (!free_blocks.empty() && free_blocks.count(obj_addr)) continue;
-                const std::uint8_t tt = *reinterpret_cast<const std::uint8_t*>(obj_addr);
-                if (tt >= 16u) continue;
-                if (tt == 6 && (want_tt_mask & 1u)) {
-                    out.emplace_back(tt, reinterpret_cast<void*>(obj_addr));
-                } else if (tt == 7 && (want_tt_mask & 2u)) {
-                    const std::uint8_t is_c = *reinterpret_cast<const std::uint8_t*>(obj_addr + config::kClosureIsCOffset);
-                    if (is_c <= 1u) out.emplace_back(tt, reinterpret_cast<void*>(obj_addr));
-                } else if (tt == 9 && (want_tt_mask & 4u)) {
-                    out.emplace_back(tt, reinterpret_cast<void*>(obj_addr));
-                }
-                if (out.size() >= 65536u) return;
-            }
-        }
-        page = next_page;
-    }
-    }
+    if (!L || !g_lua.valid || !g_lua.luaM_visitgco) return;
+    GcVisitCtx ctx{want_tt_mask, &out};
+    g_lua.luaM_visitgco(L, &ctx, &visit_gco_cb);
 }
 
 void push_raw_gcobj(void* L, std::uint8_t tt, void* obj) {
@@ -3010,7 +2977,7 @@ int unc_install_fast_hooks(void* L) {
             }
         }
         g_lua.lua_settop(L, -3);
-        *ro = prev_ro;
+        *ro = static_cast<std::uint8_t>(prev_ro & ~0x02u);
     };
 
     if (vm) {

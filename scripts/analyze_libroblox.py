@@ -37,17 +37,17 @@ def main():
         (0x030dced0, "sub\tsp, sp"),
         (0x030d79f8, "stp\tx29, x30"),
         (0x023248d4, "stp\tx29, x30"),
+        (0x030d9c80, "stp\tx29, x30"),
     ]
     if not all(check_first_insn(objdump_bin, so_path, va, sub) for va, sub in checks):
         sys.exit(1)
 
     if "--find-compiler" in sys.argv[3:]:
-        dump_range(objdump_bin, so_path, "visitpage_30d9b40", 0x030d9b40, 0x030d9c80, 90)
-        dump_range(objdump_bin, so_path, "resume_30e0748", 0x030e0748, 0x030e0920, 120)
-        dump_range(objdump_bin, so_path, "luaV_exec_entry_30e0e00", 0x030e0e00, 0x030e0f60, 100)
-        dump_range(objdump_bin, so_path, "crash_30e8800", 0x030e8800, 0x030e88a0, 50)
-        dump_range(objdump_bin, so_path, "getFInt_inner", 0x02024278, 0x020243a0, 75)
-        dump_range(objdump_bin, so_path, "getFString_inner", 0x023738e8, 0x02373a20, 80)
+        dump_range(objdump_bin, so_path, "luaD_precall_head", 0x0230c448, 0x0230c4e8, 50)
+        dump_range(objdump_bin, so_path, "luaV_exec_230c680", 0x0230c680, 0x0230c740, 50)
+        dump_range(objdump_bin, so_path, "flag_lookup_1f46914", 0x01f46914, 0x01f46a40, 80)
+        dump_range(objdump_bin, so_path, "getFInt_body_20243a0", 0x020243a0, 0x020244e0, 85)
+        dump_range(objdump_bin, so_path, "prop_desc_1ba2cc0", 0x01ba2cc0, 0x01ba2e40, 95)
 
 if __name__ == "__main__":
     main()

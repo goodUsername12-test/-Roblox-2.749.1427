@@ -158,6 +158,9 @@ inline constexpr ResolvedRva kFnLuaMNew{
 inline constexpr ResolvedRva kFnLuaMFree{
     0x02224d84, "CI Run #81 llvm-objdump (luaM_free_(L, ptr, size, memcat) via 0x2307be4)", true
 };
+inline constexpr ResolvedRva kFnLuaMVisitGco{
+    0x030d9c80, "CI Run #121 llvm-objdump (luaM_visitgco(L, ctx, visitor))", true
+};
 inline constexpr ResolvedRva kFnLuaSNewLStr{
     0x02224f0c, "CI Run #79/#80 llvm-objdump (luaS_newlstr(L, str, len))", true
 };
