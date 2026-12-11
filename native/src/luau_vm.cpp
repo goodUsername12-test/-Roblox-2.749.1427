@@ -2722,15 +2722,27 @@ void register_genv_fn(void* L, const char* name, LuaCFunction fn) {
 
 namespace {
 LuaCFunction g_orig_game_nc_fn = nullptr;
-void* g_orig_game_nc_cl = nullptr;
 LuaCFunction g_orig_game_idx_fn = nullptr;
-void* g_orig_game_idx_cl = nullptr;
 LuaCFunction g_orig_game_newidx_fn = nullptr;
-void* g_orig_game_newidx_cl = nullptr;
-LuaCFunction g_orig_sig_idx_fn = nullptr;
-void* g_orig_sig_idx_cl = nullptr;
+std::atomic<bool> g_logged_game_mismatch{false};
 
-inline int call_orig_cclosure(void* L, LuaCFunction fn, void* orig_cl) {
+inline int call_orig_cclosure_reg(void* L, const char* reg_orig, LuaCFunction fallback_fn) {
+    void* orig_cl = nullptr;
+    LuaCFunction fn = fallback_fn;
+    if (L && g_lua.valid && g_lua.lua_getfield && g_lua.lua_settop) {
+        g_lua.lua_getfield(L, kLuaRegistryIndex, reg_orig);
+        void* cl = get_closure_ptr(L, -1);
+        if (cl && *reinterpret_cast<const std::uint8_t*>(
+                      reinterpret_cast<std::uintptr_t>(cl) + config::kClosureIsCOffset) != 0u) {
+            const auto fn_addr = *reinterpret_cast<const std::uintptr_t*>(
+                reinterpret_cast<std::uintptr_t>(cl) + config::kCClosureFuncOffset);
+            if (fn_addr != 0u) {
+                orig_cl = cl;
+                fn = reinterpret_cast<LuaCFunction>(fn_addr);
+            }
+        }
+        g_lua.lua_settop(L, -2);
+    }
     if (!fn) return 0;
     if (orig_cl && stealth::is_readable_memory(L, 0x80)) {
         void* ci = *reinterpret_cast<void**>(reinterpret_cast<std::uintptr_t>(L) + 0x38);
@@ -2741,7 +2753,6 @@ inline int call_orig_cclosure(void* L, LuaCFunction fn, void* orig_cl) {
                 void* saved_cl = *func_tv;
                 *func_tv = orig_cl;
                 const int rc = fn(L);
-                // Re-read ci/func_tv in case stack reallocated during fn(L)
                 ci = *reinterpret_cast<void**>(reinterpret_cast<std::uintptr_t>(L) + 0x38);
                 if (stealth::is_readable_memory(ci, 0x20)) {
                     func_tv = *reinterpret_cast<void***>(
@@ -2755,6 +2766,44 @@ inline int call_orig_cclosure(void* L, LuaCFunction fn, void* orig_cl) {
         }
     }
     return fn(L);
+}
+
+inline bool is_same_game_ud(void* L) {
+    g_lua.lua_getfield(L, kLuaRegistryIndex, "_EPHS_GAME_PTR");
+    void* tv_self = g_lua.lua_index2addr(L, 1);
+    void* tv_game = g_lua.lua_index2addr(L, -1);
+    bool match = false;
+    void* self_ud = nullptr;
+    void* game_ud = nullptr;
+    int self_tt = -1, game_tt = -1;
+    if (stealth::is_readable_memory(tv_self, 16) && stealth::is_readable_memory(tv_game, 16)) {
+        self_tt = *reinterpret_cast<const int*>(reinterpret_cast<std::uintptr_t>(tv_self) + 0x0c);
+        game_tt = *reinterpret_cast<const int*>(reinterpret_cast<std::uintptr_t>(tv_game) + 0x0c);
+        self_ud = *reinterpret_cast<void* const*>(tv_self);
+        game_ud = *reinterpret_cast<void* const*>(tv_game);
+        if (self_tt == 8 && game_tt == 8 && self_ud != nullptr) {
+            if (self_ud == game_ud) {
+                match = true;
+            } else if (stealth::is_readable_memory(self_ud, 0x20) && stealth::is_readable_memory(game_ud, 0x20)) {
+                // Compare underlying RBX::Instance* inside Roblox Udata payload (+0x10 or +0x18)
+                const auto s10 = *reinterpret_cast<const std::uintptr_t*>(reinterpret_cast<std::uintptr_t>(self_ud) + 0x10);
+                const auto g10 = *reinterpret_cast<const std::uintptr_t*>(reinterpret_cast<std::uintptr_t>(game_ud) + 0x10);
+                const auto s18 = *reinterpret_cast<const std::uintptr_t*>(reinterpret_cast<std::uintptr_t>(self_ud) + 0x18);
+                const auto g18 = *reinterpret_cast<const std::uintptr_t*>(reinterpret_cast<std::uintptr_t>(game_ud) + 0x18);
+                if ((s10 != 0 && s10 == g10) || (s18 != 0 && s18 == g18)) {
+                    match = true;
+                }
+            }
+        }
+    }
+    g_lua.lua_settop(L, -2);
+    if (!match && g_broker && !g_logged_game_mismatch.exchange(true)) {
+        g_broker->log("WARN", "HttpGet self mismatch: self_tt=" + std::to_string(self_tt) +
+                                  " game_tt=" + std::to_string(game_tt) +
+                                  " self_ud=" + std::to_string(reinterpret_cast<std::uintptr_t>(self_ud)) +
+                                  " game_ud=" + std::to_string(reinterpret_cast<std::uintptr_t>(game_ud)));
+    }
+    return match;
 }
 
 int call_lua_helper(void* L, const char* key, int nargs, int nresults) {
@@ -2774,7 +2823,7 @@ int call_lua_helper(void* L, const char* key, int nargs, int nresults) {
 
 int unc_fast_game_namecall(void* L) {
     if (!is_executor_thread(L)) {
-        return call_orig_cclosure(L, g_orig_game_nc_fn, g_orig_game_nc_cl);
+        return call_orig_cclosure_reg(L, "_EPHS_ORIG_GAME_NC", g_orig_game_nc_fn);
     }
     const auto L_addr = reinterpret_cast<std::uintptr_t>(L);
     const void* ts = *reinterpret_cast<const void* const*>(L_addr + config::kLuaStateNamecallOffset);
@@ -2785,14 +2834,7 @@ int unc_fast_game_namecall(void* L) {
         if (len > 0 && len < 64 && stealth::is_readable_range(data, len)) {
             std::string_view m(data, len);
             if (m == "HttpGet" || m == "HttpGetAsync") {
-                g_lua.lua_getfield(L, kLuaRegistryIndex, "_EPHS_GAME_PTR");
-                void* tv_self = g_lua.lua_index2addr(L, 1);
-                void* tv_game = g_lua.lua_index2addr(L, -1);
-                const bool same_game = (stealth::is_readable_memory(tv_self, 16) &&
-                                        stealth::is_readable_memory(tv_game, 16) &&
-                                        *reinterpret_cast<const void* const*>(tv_self) == *reinterpret_cast<const void* const*>(tv_game));
-                g_lua.lua_settop(L, -2);
-                if (same_game) {
+                if (is_same_game_ud(L)) {
                     const int argc = g_lua.lua_gettop(L);
                     return call_lua_helper(L, "_EPHS_HTTPGET_FN", argc, 1);
                 }
@@ -2812,31 +2854,24 @@ int unc_fast_game_namecall(void* L) {
             }
         }
     }
-    return call_orig_cclosure(L, g_orig_game_nc_fn, g_orig_game_nc_cl);
+    return call_orig_cclosure_reg(L, "_EPHS_ORIG_GAME_NC", g_orig_game_nc_fn);
 }
 
 int unc_fast_game_index(void* L) {
     if (!is_executor_thread(L)) {
-        return call_orig_cclosure(L, g_orig_game_idx_fn, g_orig_game_idx_cl);
+        return call_orig_cclosure_reg(L, "_EPHS_ORIG_GAME_IDX", g_orig_game_idx_fn);
     }
     if (g_lua.lua_gettop(L) >= 2 && g_lua.lua_type(L, 2) == kLuaTString) {
         std::string k = read_lua_str(L, 2);
         if (k == "HttpGet" || k == "HttpGetAsync") {
-            g_lua.lua_getfield(L, kLuaRegistryIndex, "_EPHS_GAME_PTR");
-            void* tv_self = g_lua.lua_index2addr(L, 1);
-            void* tv_game = g_lua.lua_index2addr(L, -1);
-            const bool same_game = (stealth::is_readable_memory(tv_self, 16) &&
-                                    stealth::is_readable_memory(tv_game, 16) &&
-                                    *reinterpret_cast<const void* const*>(tv_self) == *reinterpret_cast<const void* const*>(tv_game));
-            g_lua.lua_settop(L, -2);
-            if (same_game) {
+            if (is_same_game_ud(L)) {
                 g_lua.lua_getfield(L, kLuaRegistryIndex, "_EPHS_HTTPGET_FN");
                 if (g_lua.lua_type(L, -1) == kLuaTFunction) return 1;
                 g_lua.lua_settop(L, -2);
             }
         }
     }
-    return call_orig_cclosure(L, g_orig_game_idx_fn, g_orig_game_idx_cl);
+    return call_orig_cclosure_reg(L, "_EPHS_ORIG_GAME_IDX", g_orig_game_idx_fn);
 }
 
 int unc_fast_game_newindex(void* L) {
@@ -2851,32 +2886,33 @@ int unc_fast_game_newindex(void* L) {
             g_lua.lua_settop(L, -2);
         }
     }
-    return call_orig_cclosure(L, g_orig_game_newidx_fn, g_orig_game_newidx_cl);
-}
-
-int unc_fast_sig_index(void* L) {
-    if (is_executor_thread(L) && g_lua.lua_gettop(L) >= 2 && g_lua.lua_type(L, 2) == kLuaTString) {
-        std::string k = read_lua_str(L, 2);
-        if (k == "Connect" || k == "connect" || k == "Once") {
-            g_lua.lua_getfield(L, kLuaRegistryIndex, k == "Once" ? "_EPHS_SIG_ONCE_FN" : "_EPHS_SIG_CONN_FN");
-            if (g_lua.lua_type(L, -1) == kLuaTFunction) return 1;
-            g_lua.lua_settop(L, -2);
-        }
-    }
-    return call_orig_cclosure(L, g_orig_sig_idx_fn, g_orig_sig_idx_cl);
+    return call_orig_cclosure_reg(L, "_EPHS_ORIG_GAME_NEWIDX", g_orig_game_newidx_fn);
 }
 
 int unc_install_fast_hooks(void* L) {
-    if (g_lua.lua_gettop(L) < 7) return 0;
+    if (g_lua.lua_gettop(L) < 5) return 0;
+    std::uintptr_t reg_tbl = 0;
+    std::uint8_t reg_ro = 0;
+    if (void* rtv = g_lua.lua_index2addr(L, kLuaRegistryIndex)) {
+        if (stealth::is_readable_memory(rtv, 16) &&
+            *reinterpret_cast<const int*>(reinterpret_cast<std::uintptr_t>(rtv) + 0x0c) == kLuaTTable) {
+            const auto tbl = *reinterpret_cast<const std::uintptr_t*>(rtv);
+            if (stealth::is_readable_memory(reinterpret_cast<const void*>(tbl), config::kTableReadOnlyOffset + 1)) {
+                auto* rp = reinterpret_cast<std::uint8_t*>(tbl + config::kTableReadOnlyOffset);
+                reg_tbl = tbl;
+                reg_ro = *rp;
+                *rp = 0;
+            }
+        }
+    }
+
     g_lua.lua_pushvalue(L, 1); g_lua.lua_setfield(L, kLuaRegistryIndex, "_EPHS_GAME_PTR");
     g_lua.lua_pushvalue(L, 3); g_lua.lua_setfield(L, kLuaRegistryIndex, "_EPHS_HTTPGET_FN");
     g_lua.lua_pushvalue(L, 4); g_lua.lua_setfield(L, kLuaRegistryIndex, "_EPHS_RENDERSTEP_CB");
     g_lua.lua_pushvalue(L, 5); g_lua.lua_setfield(L, kLuaRegistryIndex, "_EPHS_CB_TRACK");
-    g_lua.lua_pushvalue(L, 6); g_lua.lua_setfield(L, kLuaRegistryIndex, "_EPHS_SIG_CONN_FN");
-    g_lua.lua_pushvalue(L, 7); g_lua.lua_setfield(L, kLuaRegistryIndex, "_EPHS_SIG_ONCE_FN");
 
     auto install_slot = [&](int obj_idx, const char* mm, const char* reg_orig,
-                            LuaCFunction fast_fn, LuaCFunction& orig_out, void*& orig_cl_out) {
+                            LuaCFunction fast_fn, LuaCFunction& orig_out) {
         void* tv = g_lua.lua_index2addr(L, obj_idx);
         if (!stealth::is_readable_memory(tv, 16)) return;
         const int tt = *reinterpret_cast<const int*>(reinterpret_cast<std::uintptr_t>(tv) + 0x0c);
@@ -2899,7 +2935,6 @@ int unc_install_fast_hooks(void* L) {
             if (fn_addr != reinterpret_cast<std::uintptr_t>(fast_fn)) {
                 g_lua.lua_pushvalue(L, -1);
                 g_lua.lua_setfield(L, kLuaRegistryIndex, reg_orig);
-                orig_cl_out = cur_cl;
                 orig_out = reinterpret_cast<LuaCFunction>(fn_addr);
                 g_lua.lua_pushcclosurek(L, fast_fn, mm, 0, nullptr);
                 g_lua.lua_setfield(L, -3, mm);
@@ -2909,10 +2944,10 @@ int unc_install_fast_hooks(void* L) {
         *ro = prev_ro;
     };
 
-    install_slot(1, "__namecall", "_EPHS_ORIG_GAME_NC", &unc_fast_game_namecall, g_orig_game_nc_fn, g_orig_game_nc_cl);
-    install_slot(1, "__index", "_EPHS_ORIG_GAME_IDX", &unc_fast_game_index, g_orig_game_idx_fn, g_orig_game_idx_cl);
-    install_slot(1, "__newindex", "_EPHS_ORIG_GAME_NEWIDX", &unc_fast_game_newindex, g_orig_game_newidx_fn, g_orig_game_newidx_cl);
-    install_slot(2, "__index", "_EPHS_ORIG_SIG_IDX", &unc_fast_sig_index, g_orig_sig_idx_fn, g_orig_sig_idx_cl);
+    install_slot(1, "__namecall", "_EPHS_ORIG_GAME_NC", &unc_fast_game_namecall, g_orig_game_nc_fn);
+    install_slot(1, "__index", "_EPHS_ORIG_GAME_IDX", &unc_fast_game_index, g_orig_game_idx_fn);
+    install_slot(1, "__newindex", "_EPHS_ORIG_GAME_NEWIDX", &unc_fast_game_newindex, g_orig_game_newidx_fn);
+    if (reg_tbl) *reinterpret_cast<std::uint8_t*>(reg_tbl + config::kTableReadOnlyOffset) = reg_ro;
     return 0;
 }
 

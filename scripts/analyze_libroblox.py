@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+import re
 import subprocess
 import sys
 
@@ -42,18 +43,33 @@ def main():
         sys.exit(1)
 
     if "--find-compiler" in sys.argv[3:]:
-        dump_range(objdump_bin, so_path, "prop_reg_0x01baa4cc", 0x01baa4cc, 0x01baa640, 90)
-        dump_range(objdump_bin, so_path, "getFlag_tail_0x02017710", 0x02017710, 0x02017860, 80)
+        dump_range(objdump_bin, so_path, "luaD_precall_tail", 0x0230c4e0, 0x0230c660, 100)
+        dump_range(objdump_bin, so_path, "OP_NAMECALL_full", 0x030e2440, 0x030e2660, 140)
+        dump_range(objdump_bin, so_path, "getFlag_head", 0x02017550, 0x02017720, 120)
+        dump_range(objdump_bin, so_path, "fastvar_lookup", 0x0408ddfc, 0x0408df20, 80)
+        dump_range(objdump_bin, so_path, "luaC_sweep_area", 0x0236a200, 0x0236a600, 140)
         out = subprocess.check_output(
-            [objdump_bin, "-d", "--start-address=0x30e0e24", "--stop-address=0x30e5000", so_path],
+            [objdump_bin, "-d", "--start-address=0x02224000", "--stop-address=0x02380000", so_path],
             stderr=subprocess.STDOUT, text=True)
-        lines = out.splitlines()
-        print("=== luaV_execute hits ===")
-        for idx, ln in enumerate(lines):
-            if "#0x30]" in ln or "230c448" in ln:
-                for j in range(max(0, idx - 6), min(len(lines), idx + 12)):
-                    print(lines[j])
-                print("---")
+        print("=== #0x328 xrefs (0x2224000..0x2380000) ===")
+        cnt = 0
+        for ln in out.splitlines():
+            if "#0x328" in ln:
+                print(ln)
+                cnt += 1
+                if cnt >= 40:
+                    break
+        out2 = subprocess.check_output(
+            [objdump_bin, "-d", "--start-address=0x030d8000", "--stop-address=0x030ef000", so_path],
+            stderr=subprocess.STDOUT, text=True)
+        print("=== #0x328 xrefs (0x30d8000..0x30ef000) ===")
+        cnt2 = 0
+        for ln in out2.splitlines():
+            if "#0x328" in ln:
+                print(ln)
+                cnt2 += 1
+                if cnt2 >= 40:
+                    break
 
 if __name__ == "__main__":
     main()
