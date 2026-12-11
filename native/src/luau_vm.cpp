@@ -1635,11 +1635,11 @@ void* lookup_flag_fvar(const std::string& name, std::uintptr_t libroblox_base) {
         set_d("pre_fail base=" + std::to_string(libroblox_base));
         return nullptr;
     }
-    if (!config::kDataFlagManagerPtr.is_ready() || !config::kFnFlagLookup.is_ready()) {
+    if (config::kDataFlagManagerPtrRva == 0 || !config::kFnFlagLookup.is_ready()) {
         set_d("cfg_not_ready");
         return nullptr;
     }
-    auto* mgr_slot = reinterpret_cast<void* const*>(libroblox_base + *config::kDataFlagManagerPtr.rva);
+    auto* mgr_slot = reinterpret_cast<void* const*>(libroblox_base + config::kDataFlagManagerPtrRva);
     if (!stealth::is_readable_memory(mgr_slot, sizeof(void*))) {
         set_d("mgr_slot_unread");
         return nullptr;
@@ -1692,6 +1692,25 @@ int unc_nc_diag(void* L) {
         s = g_last_nc_diag;
     }
     g_lua.lua_pushlstring(L, s.data(), s.size());
+    return 1;
+}
+
+int unc_mt_flags(void* L) {
+    void* tv = g_lua.lua_index2addr(L, 1);
+    std::string out = "not_table";
+    if (stealth::is_readable_memory(tv, 16) &&
+        *reinterpret_cast<const int*>(reinterpret_cast<std::uintptr_t>(tv) + 0x0c) == kLuaTTable) {
+        const auto tbl = *reinterpret_cast<const std::uintptr_t*>(tv);
+        if (stealth::is_readable_memory(reinterpret_cast<const void*>(tbl), 0x10)) {
+            const auto b4 = *reinterpret_cast<const std::uint8_t*>(tbl + 0x04);
+            const auto b5 = *reinterpret_cast<const std::uint8_t*>(tbl + 0x05);
+            const auto b6 = *reinterpret_cast<const std::uint8_t*>(tbl + 0x06);
+            const auto b7 = *reinterpret_cast<const std::uint8_t*>(tbl + 0x07);
+            out = "f=" + std::to_string(b4) + " lsz=" + std::to_string(b5) +
+                  " tmc=" + std::to_string(b6) + " nm=" + std::to_string(b7);
+        }
+    }
+    g_lua.lua_pushlstring(L, out.data(), out.size());
     return 1;
 }
 }  // namespace
@@ -3259,6 +3278,7 @@ void register_unc_environment(void* L) {
     register_genv_fn(L, "__ephs_http_diag", &unc_http_diag);
     register_genv_fn(L, "__ephs_flag_diag", &unc_flag_diag);
     register_genv_fn(L, "__ephs_nc_diag", &unc_nc_diag);
+    register_genv_fn(L, "__ephs_mt_flags", &unc_mt_flags);
     register_genv_fn(L, "getclipboard", &unc_getclipboard);
     register_genv_fn(L, "queue_on_teleport", &unc_queue_on_teleport);
     register_genv_fn(L, "queueonteleport", &unc_queue_on_teleport);

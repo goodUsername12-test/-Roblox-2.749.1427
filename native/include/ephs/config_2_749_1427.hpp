@@ -161,9 +161,7 @@ inline constexpr ResolvedRva kFnLuaMFree{
 inline constexpr ResolvedRva kFnLuaMVisitGco{
     0x030d9c80, "CI Run #121 llvm-objdump (luaM_visitgco(L, ctx, visitor))", true
 };
-inline constexpr ResolvedRva kDataFlagManagerPtr{
-    0x06f415a0, "CI Run #119/122 llvm-objdump (global FastVar manager pointer)", true
-};
+inline constexpr std::uintptr_t kDataFlagManagerPtrRva = 0x06f415a0; // Verified Run #119 0x2017574 (.bss global FastVar manager pointer)
 inline constexpr ResolvedRva kFnFlagLookup{
     0x01f46914, "CI Run #122 llvm-objdump (FlagManager::lookup(mgr+0x140, std::string*))", true
 };

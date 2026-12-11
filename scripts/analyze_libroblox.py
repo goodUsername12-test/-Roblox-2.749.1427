@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-import struct
 import subprocess
 import sys
 
@@ -11,46 +10,14 @@ def check_first_insn(objdump_bin: str, so_path: str, va: int, expected_sub: str)
     print(f"CHECK 0x{va:08x} ({expected_sub}): {'OK' if ok else 'FAIL'}")
     return ok
 
-def find_string_xrefs(so_bytes: bytes, text_start: int, text_end: int, needles: list[bytes]) -> None:
-    targets = {}
-    for s in needles:
-        pos = 0
-        hits = []
-        while len(hits) < 4:
-            idx = so_bytes.find(s, pos)
-            if idx < 0:
-                break
-            hits.append(idx)
-            pos = idx + 1
-        targets[s.decode('ascii', 'replace')] = hits
-    print("=== String offsets ===", {k: [hex(x) for x in v] for k, v in targets.items()})
-
-    page_map = {}
-    for name, offs in targets.items():
-        for off in offs:
-            page_map.setdefault(off & ~0xFFF, []).append((name, off))
-
-    found = {k: [] for k in targets}
-    # Scan .text in 4-byte steps for ADRP + ADD/LDR referencing target pages
-    for pc in range(text_start, text_end - 8, 4):
-        insn = struct.unpack_from("<I", so_bytes, pc)[0]
-        if (insn & 0x9F000000) == 0x90000000:  # ADRP
-            rd = insn & 0x1F
-            immlo = (insn >> 29) & 0x3
-            immhi = (insn >> 5) & 0x7FFFF
-            imm = (immhi << 2) | immlo
-            if imm & 0x100000:
-                imm -= 0x200000
-            page = (pc & ~0xFFF) + (imm << 12)
-            if page in page_map:
-                nxt = struct.unpack_from("<I", so_bytes, pc + 4)[0]
-                if (nxt & 0xFFC00000) == 0x91000000 and ((nxt >> 5) & 0x1F) == rd:  # ADD imm12
-                    addr = page + ((nxt >> 10) & 0xFFF)
-                    for name, off in page_map[page]:
-                        if addr == off and len(found[name]) < 6:
-                            found[name].append(hex(pc))
-    for k, v in found.items():
-        print(f"XREF {k!r}: {v}")
+def dump_range(objdump_bin: str, so_path: str, title: str, start: int, stop: int, max_lines: int = 75) -> None:
+    print(f"=== {title} (0x{start:x}..0x{stop:x}) ===")
+    out = subprocess.check_output(
+        [objdump_bin, "-d", f"--start-address=0x{start:x}", f"--stop-address=0x{stop:x}", so_path],
+        stderr=subprocess.STDOUT, text=True)
+    lines = [ln for ln in out.splitlines() if ln.startswith(" ")]
+    for ln in lines[:max_lines]:
+        print(ln)
 
 def main():
     so_path, objdump_bin = sys.argv[1], sys.argv[2]
@@ -77,18 +44,12 @@ def main():
         sys.exit(1)
 
     if "--find-compiler" in sys.argv[3:]:
-        raw = open(so_path, "rb").read()
-        find_string_xrefs(raw, 0x01b7a000, 0x062a0000, [
-            b"is not a valid member of",
-            b"SimulationRadius",
-            b"size_xml",
-            b"TaskSchedulerTargetFps",
-            b"AddClassFullName",
-            b"attempt to yield across",
-            b"invalid option",
-            b"Scriptable",
-            b"setFFlag",
-        ])
+        dump_range(objdump_bin, so_path, "luaT_gettm_222ecd4", 0x0222ecd4, 0x0222ed90, 50)
+        dump_range(objdump_bin, so_path, "yield_check_23ae5e0", 0x023ae5e0, 0x023ae6c0, 55)
+        dump_range(objdump_bin, so_path, "debug_info_40a4c00", 0x040a4c00, 0x040a4ec0, 120)
+        dump_range(objdump_bin, so_path, "Scriptable_1bbb660", 0x01bbb660, 0x01bbb800, 95)
+        dump_range(objdump_bin, so_path, "size_xml_1cf60c0", 0x01cf60c0, 0x01cf61c0, 60)
+        dump_range(objdump_bin, so_path, "SimRadius_1e44020", 0x01e44020, 0x01e44140, 65)
 
 if __name__ == "__main__":
     main()
