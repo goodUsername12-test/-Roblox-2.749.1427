@@ -10,7 +10,7 @@ def check_first_insn(objdump_bin: str, so_path: str, va: int, expected_sub: str)
     print(f"CHECK 0x{va:08x} ({expected_sub}): {'OK' if ok else 'FAIL'}")
     return ok
 
-def dump_range(objdump_bin: str, so_path: str, title: str, start: int, stop: int, max_lines: int = 75) -> None:
+def dump_range(objdump_bin: str, so_path: str, title: str, start: int, stop: int, max_lines: int = 100) -> None:
     print(f"=== {title} (0x{start:x}..0x{stop:x}) ===")
     out = subprocess.check_output(
         [objdump_bin, "-d", f"--start-address=0x{start:x}", f"--stop-address=0x{stop:x}", so_path],
@@ -44,12 +44,27 @@ def main():
         sys.exit(1)
 
     if "--find-compiler" in sys.argv[3:]:
-        dump_range(objdump_bin, so_path, "luaT_gettm_222ecd4", 0x0222ecd4, 0x0222ed90, 50)
-        dump_range(objdump_bin, so_path, "yield_check_23ae5e0", 0x023ae5e0, 0x023ae6c0, 55)
-        dump_range(objdump_bin, so_path, "debug_info_40a4c00", 0x040a4c00, 0x040a4ec0, 120)
-        dump_range(objdump_bin, so_path, "Scriptable_1bbb660", 0x01bbb660, 0x01bbb800, 95)
-        dump_range(objdump_bin, so_path, "size_xml_1cf60c0", 0x01cf60c0, 0x01cf61c0, 60)
-        dump_range(objdump_bin, so_path, "SimRadius_1e44020", 0x01e44020, 0x01e44140, 65)
+        dump_range(objdump_bin, so_path, "OP_NAMECALL_top", 0x030e2320, 0x030e2450, 80)
+        dump_range(objdump_bin, so_path, "debug_info_body", 0x040a4ec0, 0x040a5180, 140)
+        out = subprocess.check_output(
+            [objdump_bin, "-d", "--start-address=0x02000000", "--stop-address=0x02600000", so_path],
+            stderr=subprocess.STDOUT, text=True)
+        print("=== #0xb1 / #0xb2 xrefs in 0x2000000..0x2600000 ===")
+        cnt = 0
+        for ln in out.splitlines():
+            if "#0xb1]" in ln or "#0xb2]" in ln:
+                print(ln)
+                cnt += 1
+                if cnt >= 40:
+                    break
+        print("=== setFlag candidates (1f46914 in 0x2010000..0x2030000) ===")
+        cnt2 = 0
+        for ln in out.splitlines():
+            if "0x1f46914" in ln or "1f46914" in ln:
+                print(ln)
+                cnt2 += 1
+                if cnt2 >= 30:
+                    break
 
 if __name__ == "__main__":
     main()

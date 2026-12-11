@@ -2296,6 +2296,21 @@ int unc_get_live_threads(void* L) {
     return 1;
 }
 
+int unc_closure_env(void* L) {
+    void* cl = get_closure_ptr(L, 1);
+    if (cl && *reinterpret_cast<const std::uint8_t*>(
+                  reinterpret_cast<std::uintptr_t>(cl) + config::kClosureIsCOffset) == 0u) {
+        void* env = *reinterpret_cast<void* const*>(
+            reinterpret_cast<std::uintptr_t>(cl) + config::kLClosureEnvOffset);
+        if (stealth::is_readable_memory(env, 0x30)) {
+            push_raw_gcobj(L, kLuaTTable, env);
+            return 1;
+        }
+    }
+    g_lua.lua_pushnil(L);
+    return 1;
+}
+
 int unc_isourthread(void* L) {
     void* tv = g_lua.lua_index2addr(L, 1);
     void* target_L = nullptr;
@@ -3303,6 +3318,7 @@ void register_unc_environment(void* L) {
     register_genv_fn(L, "__ephs_get_live_threads", &unc_get_live_threads);
     register_genv_fn(L, "isourthread", &unc_isourthread);
     register_genv_fn(L, "getscriptfromthread", &unc_getscriptfromthread);
+    register_genv_fn(L, "__ephs_closure_env", &unc_closure_env);
     register_genv_fn(L, "__ephs_ws_connect", &unc_ws_connect_native);
     register_genv_fn(L, "__ephs_ws_send", &unc_ws_send_native);
     register_genv_fn(L, "__ephs_ws_poll", &unc_ws_poll_native);
@@ -3611,12 +3627,22 @@ if type(renv.require) == "function" then
         return res
     end)
 end
+local get_cl_env_n = genv.__ephs_closure_env
+genv.__ephs_closure_env = nil
+local function get_fn_env_safe(fn)
+    if get_cl_env_n then
+        local e = get_cl_env_n(fn)
+        if type(e) == "table" then return e end
+    end
+    local ok, e = pcall(getfenv, fn)
+    return ok and e or nil
+end
 local function find_script_env_and_closure(scr)
     if typeof(scr) ~= "Instance" then return nil, nil end
     for _, fn in ipairs(genv.getgc(false)) do
         if type(fn) == "function" and genv.islclosure(fn) and not genv.isexecutorclosure(fn) then
-            local ok_e, env = pcall(getfenv, fn)
-            if ok_e and type(env) == "table" and rawget(env, "script") == scr then
+            local env = get_fn_env_safe(fn)
+            if type(env) == "table" and rawget(env, "script") == scr then
                 return env, fn
             end
         end
@@ -3644,8 +3670,8 @@ genv.getrunningscripts = function()
     end
     for _, fn in ipairs(genv.getgc(false)) do
         if type(fn) == "function" and genv.islclosure(fn) and not genv.isexecutorclosure(fn) then
-            local ok_e, env = pcall(getfenv, fn)
-            if ok_e and type(env) == "table" then
+            local env = get_fn_env_safe(fn)
+            if type(env) == "table" then
                 local scr = rawget(env, "script")
                 if typeof(scr) == "Instance" and not seen[scr] then
                     seen[scr] = true
@@ -3664,8 +3690,8 @@ genv.getloadedmodules = function()
     end
     for _, fn in ipairs(genv.getgc(false)) do
         if type(fn) == "function" and genv.islclosure(fn) and not genv.isexecutorclosure(fn) then
-            local ok_e, env = pcall(getfenv, fn)
-            if ok_e and type(env) == "table" then
+            local env = get_fn_env_safe(fn)
+            if type(env) == "table" then
                 local scr = rawget(env, "script")
                 if typeof(scr) == "Instance" and not seen[scr] then
                     local ok_m, is_m = pcall(function() return scr:IsA("ModuleScript") end)
