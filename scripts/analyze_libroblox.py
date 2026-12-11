@@ -10,7 +10,7 @@ def check_first_insn(objdump_bin: str, so_path: str, va: int, expected_sub: str)
     print(f"CHECK 0x{va:08x} ({expected_sub}): {'OK' if ok else 'FAIL'}")
     return ok
 
-def dump_range(objdump_bin: str, so_path: str, title: str, start: int, stop: int, max_lines: int = 90) -> None:
+def dump_range(objdump_bin: str, so_path: str, title: str, start: int, stop: int, max_lines: int = 85) -> None:
     print(f"=== {title} (0x{start:x}..0x{stop:x}) ===")
     out = subprocess.check_output(
         [objdump_bin, "-d", f"--start-address=0x{start:x}", f"--stop-address=0x{stop:x}", so_path],
@@ -44,10 +44,23 @@ def main():
         sys.exit(1)
 
     if "--find-compiler" in sys.argv[3:]:
-        dump_range(objdump_bin, so_path, "getFlag_tail_2017700", 0x02017700, 0x02017860, 85)
-        dump_range(objdump_bin, so_path, "getFString_body_2373a20", 0x02373a20, 0x02373b60, 75)
-        dump_range(objdump_bin, so_path, "luaD_pcall_2307a90", 0x02307a90, 0x02307c20, 90)
-        dump_range(objdump_bin, so_path, "debug_getinfo_23a8fc0", 0x023a8e00, 0x023a9100, 100)
+        dump_range(objdump_bin, so_path, "getFString_type_2373b40", 0x02373b40, 0x02373c00, 50)
+        dump_range(objdump_bin, so_path, "luaD_rawcall_30e0440", 0x030e0440, 0x030e0580, 80)
+        dump_range(objdump_bin, so_path, "load_proto_30dc000", 0x030dc000, 0x030dc200, 120)
+        out = subprocess.check_output(
+            [objdump_bin, "-d", "--start-address=0x02016000", "--stop-address=0x02026000", so_path],
+            stderr=subprocess.STDOUT, text=True)
+        print("=== Flag lookup callers (0x2016000..0x2026000) ===")
+        lines = out.splitlines()
+        cnt = 0
+        for i, ln in enumerate(lines):
+            if "1f46914" in ln:
+                print(ln)
+                for j in range(max(0, i-2), min(len(lines), i+10)):
+                    print("  ", lines[j])
+                cnt += 1
+                if cnt >= 8:
+                    break
 
 if __name__ == "__main__":
     main()

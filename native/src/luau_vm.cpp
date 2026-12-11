@@ -270,6 +270,7 @@ struct TrackedScState {
 std::mutex g_vm_mu;
 std::vector<TrackedScState> g_tracked_scs;
 thread_local bool g_in_executor_call = false;
+thread_local std::vector<std::pair<void*, void*>> g_nc_stack;
 
 // Replaced by Luau 0.749 compiler + unsigned ephs_luau_load
 
@@ -1034,6 +1035,14 @@ int unc_getnamecallmethod(void* L) {
     }
     const void* ts = *reinterpret_cast<const void* const*>(
         reinterpret_cast<std::uintptr_t>(L) + config::kLuaStateNamecallOffset);
+    if (!ts) {
+        for (auto it = g_nc_stack.rbegin(); it != g_nc_stack.rend(); ++it) {
+            if (it->first == L && it->second) {
+                ts = it->second;
+                break;
+            }
+        }
+    }
     if (!ts || !stealth::is_readable_memory(ts, config::kTStringDataOffset + 1)) {
         g_lua.lua_pushnil(L);
         return 1;
@@ -1060,6 +1069,12 @@ int unc_setnamecallmethod(void* L) {
     void* ts = g_lua.luaS_newlstr(L, m.data(), m.size());
     if (ts) {
         *reinterpret_cast<void**>(reinterpret_cast<std::uintptr_t>(L) + config::kLuaStateNamecallOffset) = ts;
+        for (auto it = g_nc_stack.rbegin(); it != g_nc_stack.rend(); ++it) {
+            if (it->first == L) {
+                it->second = ts;
+                break;
+            }
+        }
     }
     return 0;
 }
@@ -1507,6 +1522,15 @@ int unc_newcclosure_trampoline(void* L) {
         if (*ci_top < new_top) *ci_top = new_top;
     }
 
+    void* entry_nc = *reinterpret_cast<void* const*>(L_addr + config::kLuaStateNamecallOffset);
+    struct NcGuard {
+        bool pushed = false;
+        ~NcGuard() { if (pushed && !g_nc_stack.empty()) g_nc_stack.pop_back(); }
+    } nc_guard;
+    if (entry_nc) {
+        g_nc_stack.emplace_back(L, entry_nc);
+        nc_guard.pushed = true;
+    }
     const int rc = safe_lua_pcall(L, argc, -1);
     const int top_after = g_lua.lua_gettop(L);
     if (rc != 0) {
@@ -1607,6 +1631,9 @@ void* lookup_flag_fvar(const std::string& name, std::uintptr_t libroblox_base) {
     using FnLookup = void* (*)(void* map_ptr, void* std_str);
     auto lookup_fn = reinterpret_cast<FnLookup>(libroblox_base + *config::kFnFlagLookup.rva);
     void* desc = lookup_fn(reinterpret_cast<void*>(reinterpret_cast<std::uintptr_t>(mgr) + 0x140u), &name_str);
+    if (!desc) {
+        desc = lookup_fn(mgr, &name_str);
+    }
     if ((name_str.raw[0] & 1u) != 0u) {
         void* p = *reinterpret_cast<void**>(&name_str.raw[16]);
         if (p && g_lua.cpp_free) g_lua.cpp_free(p);
@@ -3984,8 +4011,12 @@ genv.filtergc = function(kind, opts, return_one)
     for _, obj in ipairs(list) do
         local match = false
         if kind == "table" and type(obj) == "table" then
-            match = true
-            if type(opts.Keys) == "table" then
+            if obj == opts or obj == opts.KeyValuePairs or obj == opts.Keys or obj == opts.Values then
+                match = false
+            else
+                match = true
+            end
+            if match and type(opts.Keys) == "table" then
                 for _, k in ipairs(opts.Keys) do
                     if rawget(obj, k) == nil then match = false; break end
                 end
