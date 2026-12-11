@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+import struct
 import subprocess
 import sys
 
@@ -10,7 +11,7 @@ def check_first_insn(objdump_bin: str, so_path: str, va: int, expected_sub: str)
     print(f"CHECK 0x{va:08x} ({expected_sub}): {'OK' if ok else 'FAIL'}")
     return ok
 
-def dump_range(objdump_bin: str, so_path: str, title: str, start: int, stop: int, max_lines: int = 100) -> None:
+def dump_range(objdump_bin: str, so_path: str, title: str, start: int, stop: int, max_lines: int = 85) -> None:
     print(f"=== {title} (0x{start:x}..0x{stop:x}) ===")
     out = subprocess.check_output(
         [objdump_bin, "-d", f"--start-address=0x{start:x}", f"--stop-address=0x{stop:x}", so_path],
@@ -45,11 +46,15 @@ def main():
         sys.exit(1)
 
     if "--find-compiler" in sys.argv[3:]:
-        dump_range(objdump_bin, so_path, "udata_to_inst_230d8d4", 0x0230d8d4, 0x0230d9b0, 60)
-        dump_range(objdump_bin, so_path, "prop_entry_2377170", 0x02377170, 0x02377210, 50)
-        dump_range(objdump_bin, so_path, "findPropBuckets_21af4d0", 0x021af4d0, 0x021af640, 95)
-        dump_range(objdump_bin, so_path, "auxgetinfo_236fbe0", 0x0236fbe0, 0x0236fe80, 140)
-        dump_range(objdump_bin, so_path, "flag_set_2017200", 0x02017200, 0x02017570, 140)
+        raw = open(so_path, "rb").read()
+        print("=== Luau opcode jump table @ 0x0638c3d0 (first 32) ===")
+        for op in range(32):
+            tgt = struct.unpack_from("<Q", raw, 0x0638c3d0 + op * 8)[0]
+            print(f"  op {op:2d}: 0x{tgt:08x}")
+        dump_range(objdump_bin, so_path, "OP_NAMECALL_fallback_30e2520", 0x030e2520, 0x030e2660, 80)
+        dump_range(objdump_bin, so_path, "luaD_precall_lcl_230c580", 0x0230c580, 0x0230c620, 45)
+        dump_range(objdump_bin, so_path, "auxgetinfo_tail_236fe10", 0x0236fe10, 0x02370000, 110)
+        dump_range(objdump_bin, so_path, "prop_name_1f7b3fc", 0x01f7b3fc, 0x01f7b460, 30)
 
 if __name__ == "__main__":
     main()

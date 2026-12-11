@@ -548,6 +548,7 @@ int main() {
         CHECK(config::kCallInfoBaseOffset == 0x18u);
         CHECK(config::kGlobalStateAllGcoPagesOffset == 0x328u);
         CHECK(config::kFnLuaMVisitGco.is_ready());
+        CHECK(config::kFnClassDescFindProp.is_ready());
         {
             const std::string key_b64 = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=";
             const std::string iv_b64 = "AAECAwQFBgcICQoLDA0ODw==";

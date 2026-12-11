@@ -165,6 +165,9 @@ inline constexpr std::uintptr_t kDataFlagManagerPtrRva = 0x06f415a0; // Verified
 inline constexpr ResolvedRva kFnFlagLookup{
     0x01f46914, "CI Run #122 llvm-objdump (FlagManager::lookup(mgr+0x140, std::string*))", true
 };
+inline constexpr ResolvedRva kFnClassDescFindProp{
+    0x021af3d0, "CI Run #130/132 llvm-objdump (ClassDescriptor::findPropertyDescriptor(cd, name))", true
+};
 inline constexpr ResolvedRva kFnLuaSNewLStr{
     0x02224f0c, "CI Run #79/#80 llvm-objdump (luaS_newlstr(L, str, len))", true
 };
@@ -253,6 +256,11 @@ inline constexpr std::uintptr_t kTStringLenOffset = 0x14;    // Verified Run #49
 inline constexpr std::uintptr_t kTStringDataOffset = 0x18;   // Verified Run #49 luaS_newlstr
 inline constexpr std::uintptr_t kSecCtxIdentityOffset = 0x00;
 inline constexpr std::uintptr_t kSecCtxCapsOffset = 0x28;
+inline constexpr std::uintptr_t kInstanceClassDescOffset = 0x18;       // Verified Run #129 0x2377200
+inline constexpr std::uintptr_t kClassDescPropMapOffset = 0x208;       // Verified Run #130 0x21af3e4
+inline constexpr std::uintptr_t kPropDescNameOffset = 0x08;            // Verified Run #129 0x236dc70
+inline constexpr std::uintptr_t kPropDescFlagsOffset = 0xb1;           // Verified Run #129 0x2377214 (bit 4 = 0x10 Scriptable)
+inline constexpr std::uint16_t kPropDescScriptableBit = 0x10u;
 
 struct ExtraSpaceOffsets {
     std::optional<std::uintptr_t> identity = 0x40; // Verified Run #112 0x0230a418 (ldr q0, [es, #0x40] -> sec + 0x00) & 0x0207f8d0

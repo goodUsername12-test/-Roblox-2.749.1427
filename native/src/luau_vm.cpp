@@ -130,6 +130,7 @@ struct LuauApi {
     using FnVisitGcoCb = bool (*)(void* ctx, void* page, void* gco);
     void (*luaM_visitgco)(void* L, void* ctx, FnVisitGcoCb cb) = nullptr;
     void* (*luaS_newlstr)(void* L, const char* str, std::size_t len) = nullptr;
+    void* (*find_prop_desc)(void* cd, const char* name) = nullptr;
     void* (*luaF_newproto)(void* L) = nullptr;
     void* (*luaF_newLclosure)(void* L, int nelems, void* env, void* proto) = nullptr;
     void (*luaC_barrierf)(void* L, void* o, void* v) = nullptr;
@@ -186,6 +187,7 @@ struct LuauApi {
         luaM_new_ = reinterpret_cast<decltype(luaM_new_)>(at(config::kFnLuaMNew));
         luaM_free_ = reinterpret_cast<decltype(luaM_free_)>(at(config::kFnLuaMFree));
         luaM_visitgco = reinterpret_cast<decltype(luaM_visitgco)>(at(config::kFnLuaMVisitGco));
+        find_prop_desc = reinterpret_cast<decltype(find_prop_desc)>(at(config::kFnClassDescFindProp));
         luaS_newlstr = reinterpret_cast<decltype(luaS_newlstr)>(at(config::kFnLuaSNewLStr));
         luaF_newproto = reinterpret_cast<decltype(luaF_newproto)>(at(config::kFnLuaFNewProto));
         luaF_newLclosure = reinterpret_cast<decltype(luaF_newLclosure)>(at(config::kFnLuaFNewLClosure));
@@ -2380,6 +2382,170 @@ int unc_debug_getproto_active(void* L) {
     return 1;
 }
 
+namespace {
+std::string read_rbx_std_str_norelease(const void* buf_ptr) {
+    if (!stealth::is_readable_memory(buf_ptr, 24)) return {};
+    const auto* raw = reinterpret_cast<const std::uint8_t*>(buf_ptr);
+    if ((raw[0] & 1u) == 0u) {
+        const std::size_t len = static_cast<std::size_t>(raw[0] >> 1u);
+        if (len > 0u && len <= 22u) {
+            return std::string(reinterpret_cast<const char*>(&raw[1]), len);
+        }
+        return {};
+    }
+    const auto len = *reinterpret_cast<const std::size_t*>(&raw[8]);
+    const char* ptr = *reinterpret_cast<const char* const*>(&raw[16]);
+    if (ptr && len > 0u && len <= 4096u && stealth::is_readable_range(ptr, len)) {
+        return std::string(ptr, len);
+    }
+    return {};
+}
+
+bool resolve_inst_class_desc(void* L, int idx, void*& out_inst, void*& out_cd) {
+    out_inst = nullptr;
+    out_cd = nullptr;
+    if (!L || !g_lua.valid || !g_lua.find_prop_desc) return false;
+    void* tv = g_lua.lua_index2addr(L, idx);
+    if (!stealth::is_readable_memory(tv, 16)) return false;
+    const int tt = *reinterpret_cast<const int*>(reinterpret_cast<std::uintptr_t>(tv) + 0x0c);
+    if (tt != 8) return false;
+    void* ud = *reinterpret_cast<void**>(tv);
+    if (!stealth::is_readable_memory(ud, 0x20)) return false;
+    for (std::uintptr_t off : {std::uintptr_t{0x10}, std::uintptr_t{0x18}}) {
+        void* cand = *reinterpret_cast<void* const*>(reinterpret_cast<std::uintptr_t>(ud) + off);
+        if (!stealth::is_readable_memory(cand, 0x28)) continue;
+        void* cd = *reinterpret_cast<void* const*>(
+            reinterpret_cast<std::uintptr_t>(cand) + config::kInstanceClassDescOffset);
+        if (!stealth::is_readable_memory(cd, config::kClassDescPropMapOffset + 0x20)) continue;
+        void* pd_name = g_lua.find_prop_desc(cd, "Name");
+        if (stealth::is_readable_memory(pd_name, config::kPropDescFlagsOffset + 2u)) {
+            const auto fl = *reinterpret_cast<const std::uint16_t*>(
+                reinterpret_cast<std::uintptr_t>(pd_name) + config::kPropDescFlagsOffset);
+            if ((fl & config::kPropDescScriptableBit) != 0u) {
+                out_inst = cand;
+                out_cd = cd;
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+std::string read_prop_desc_name(void* cd, void* pd) {
+    if (!stealth::is_readable_memory(pd, config::kPropDescFlagsOffset + 2u)) return {};
+    enum class NameEnc { Unknown, StdStrPtr, InlineStdStr, CStrPtr };
+    static std::atomic<int> s_enc{0};
+    auto try_enc = [&](NameEnc e, void* target_pd) -> std::string {
+        const auto p = reinterpret_cast<std::uintptr_t>(target_pd) + config::kPropDescNameOffset;
+        if (e == NameEnc::StdStrPtr) {
+            void* sp = *reinterpret_cast<void* const*>(p);
+            return read_rbx_std_str_norelease(sp);
+        } else if (e == NameEnc::InlineStdStr) {
+            return read_rbx_std_str_norelease(reinterpret_cast<const void*>(p));
+        } else if (e == NameEnc::CStrPtr) {
+            const char* cs = *reinterpret_cast<const char* const*>(p);
+            if (cs && stealth::is_readable_memory(cs, 2)) {
+                std::size_t n = 0;
+                while (n < 128 && stealth::is_readable_memory(cs + n, 1) && cs[n] != ' ') ++n;
+                if (n > 0 && n < 128) return std::string(cs, n);
+            }
+        }
+        return {};
+    };
+    int cur = s_enc.load(std::memory_order_acquire);
+    if (cur == 0 && cd && g_lua.find_prop_desc) {
+        if (void* pd_name = g_lua.find_prop_desc(cd, "Name")) {
+            for (int cand = 1; cand <= 3; ++cand) {
+                if (try_enc(static_cast<NameEnc>(cand), pd_name) == "Name") {
+                    s_enc.store(cand, std::memory_order_release);
+                    cur = cand;
+                    break;
+                }
+            }
+        }
+    }
+    if (cur >= 1 && cur <= 3) return try_enc(static_cast<NameEnc>(cur), pd);
+    return {};
+}
+}  // namespace
+
+int unc_prop_get_scriptable(void* L) {
+    void* inst = nullptr;
+    void* cd = nullptr;
+    std::string prop = read_lua_str(L, 2);
+    if (prop.empty() || !resolve_inst_class_desc(L, 1, inst, cd)) {
+        g_lua.lua_pushnil(L);
+        return 1;
+    }
+    void* pd = g_lua.find_prop_desc(cd, prop.c_str());
+    if (!stealth::is_readable_memory(pd, config::kPropDescFlagsOffset + 2u)) {
+        g_lua.lua_pushnil(L);
+        return 1;
+    }
+    const auto fl = *reinterpret_cast<const std::uint16_t*>(
+        reinterpret_cast<std::uintptr_t>(pd) + config::kPropDescFlagsOffset);
+    g_lua.lua_pushboolean(L, (fl & config::kPropDescScriptableBit) != 0u ? 1 : 0);
+    return 1;
+}
+
+int unc_prop_set_scriptable(void* L) {
+    void* inst = nullptr;
+    void* cd = nullptr;
+    std::string prop = read_lua_str(L, 2);
+    if (prop.empty() || !resolve_inst_class_desc(L, 1, inst, cd)) {
+        g_lua.lua_pushnil(L);
+        return 1;
+    }
+    void* pd = g_lua.find_prop_desc(cd, prop.c_str());
+    if (!stealth::is_readable_memory(pd, config::kPropDescFlagsOffset + 2u)) {
+        g_lua.lua_pushnil(L);
+        return 1;
+    }
+    auto* fl = reinterpret_cast<std::uint16_t*>(
+        reinterpret_cast<std::uintptr_t>(pd) + config::kPropDescFlagsOffset);
+    const bool prev = (*fl & config::kPropDescScriptableBit) != 0u;
+    const bool enable = read_lua_bool(L, 3);
+    if (enable) *fl = static_cast<std::uint16_t>(*fl | config::kPropDescScriptableBit);
+    else *fl = static_cast<std::uint16_t>(*fl & ~config::kPropDescScriptableBit);
+    g_lua.lua_pushboolean(L, prev ? 1 : 0);
+    return 1;
+}
+
+int unc_prop_list_names(void* L) {
+    void* inst = nullptr;
+    void* cd = nullptr;
+    const bool want_scriptable = (g_lua.lua_gettop(L) < 2) || read_lua_bool(L, 2);
+    g_lua.lua_createtable(L, 0, 32);
+    if (!resolve_inst_class_desc(L, 1, inst, cd)) return 1;
+    const auto map_addr = reinterpret_cast<std::uintptr_t>(cd) + config::kClassDescPropMapOffset;
+    if (!stealth::is_readable_memory(reinterpret_cast<const void*>(map_addr), 0x20)) return 1;
+    const auto count = *reinterpret_cast<const std::uint32_t*>(map_addr + 0x00);
+    const auto buckets = *reinterpret_cast<const std::uintptr_t*>(map_addr + 0x10);
+    const auto mask = *reinterpret_cast<const std::uint32_t*>(map_addr + 0x18);
+    if (count == 0u || !buckets || mask == 0u || mask > 8192u) return 1;
+    if (!stealth::is_readable_memory(reinterpret_cast<const void*>(buckets), 16)) return 1;
+
+    int out_idx = 1;
+    for (std::uint32_t i = 0; i <= mask; ++i) {
+        const std::uintptr_t b = buckets + static_cast<std::uintptr_t>(i) * 16u;
+        if (!stealth::is_readable_memory(reinterpret_cast<const void*>(b), 16)) break;
+        const auto state = *reinterpret_cast<const std::uint32_t*>(b + 0x08);
+        if (state != 0u) continue;
+        void* pd = *reinterpret_cast<void* const*>(b + 0x00);
+        if (!stealth::is_readable_memory(pd, config::kPropDescFlagsOffset + 2u)) continue;
+        const auto fl = *reinterpret_cast<const std::uint16_t*>(
+            reinterpret_cast<std::uintptr_t>(pd) + config::kPropDescFlagsOffset);
+        const bool is_s = (fl & config::kPropDescScriptableBit) != 0u;
+        if (is_s != want_scriptable) continue;
+        std::string name = read_prop_desc_name(cd, pd);
+        if (name.empty()) continue;
+        g_lua.lua_pushnumber(L, static_cast<double>(out_idx++));
+        g_lua.lua_pushlstring(L, name.data(), name.size());
+        g_lua.lua_settable(L, -3);
+    }
+    return 1;
+}
+
 int unc_set_raw_mm(void* L) {
     if (g_lua.lua_gettop(L) < 3) return 0;
     void* tv = g_lua.lua_index2addr(L, 1);
@@ -3334,6 +3500,9 @@ void register_unc_environment(void* L) {
     register_genv_fn(L, "__ephs_nc_diag", &unc_nc_diag);
     register_genv_fn(L, "__ephs_mt_flags", &unc_mt_flags);
     register_genv_fn(L, "__ephs_set_raw_mm", &unc_set_raw_mm);
+    register_genv_fn(L, "__ephs_prop_get_scriptable", &unc_prop_get_scriptable);
+    register_genv_fn(L, "__ephs_prop_set_scriptable", &unc_prop_set_scriptable);
+    register_genv_fn(L, "__ephs_prop_list_names", &unc_prop_list_names);
     register_genv_fn(L, "getclipboard", &unc_getclipboard);
     register_genv_fn(L, "queue_on_teleport", &unc_queue_on_teleport);
     register_genv_fn(L, "queueonteleport", &unc_queue_on_teleport);
@@ -3802,14 +3971,16 @@ genv.setproximitypromptduration = function(pp, dur)
 end
 genv.getsimulationradius = function()
     local lp = game:GetService("Players").LocalPlayer
-    return lp and lp.SimulationRadius or 0
+    if not lp then return 0 end
+    local v = select(1, genv.gethiddenproperty(lp, "SimulationRadius"))
+    return type(v) == "number" and v or 0
 end
 genv.setsimulationradius = function(rad, max_rad)
     pcall(function()
         local lp = game:GetService("Players").LocalPlayer
         if lp then
-            lp.SimulationRadius = tonumber(rad) or 0
-            if max_rad ~= nil then lp.MaximumSimulationRadius = tonumber(max_rad) or 0 end
+            genv.sethiddenproperty(lp, "SimulationRadius", tonumber(rad) or 0)
+            if max_rad ~= nil then genv.sethiddenproperty(lp, "MaximumSimulationRadius", tonumber(max_rad) or 0) end
         end
     end)
 end
@@ -3987,18 +4158,79 @@ genv.getnilinstances = function()
     return out
 end
 
+local prop_get_scr_n = genv.__ephs_prop_get_scriptable; genv.__ephs_prop_get_scriptable = nil
+local prop_set_scr_n = genv.__ephs_prop_set_scriptable; genv.__ephs_prop_set_scriptable = nil
+local prop_list_n = genv.__ephs_prop_list_names; genv.__ephs_prop_list_names = nil
+genv.isscriptable = function(inst, prop)
+    local real = unwrap_ref(inst)
+    if prop_get_scr_n and typeof(real) == "Instance" and type(prop) == "string" then
+        local r = prop_get_scr_n(real, prop)
+        if r ~= nil then return r == true end
+    end
+    local ok = pcall(function() local _ = real[prop] end)
+    return ok
+end
+genv.setscriptable = function(inst, prop, enable)
+    local real = unwrap_ref(inst)
+    if prop_set_scr_n and typeof(real) == "Instance" and type(prop) == "string" then
+        return prop_set_scr_n(real, prop, enable == true)
+    end
+    return nil
+end
 genv.gethiddenproperty = function(inst, prop)
-    local ok, val = pcall(function() return inst[prop] end)
-    if ok then return val, false end
-    local ok_a, attr = pcall(function() return inst:GetAttribute(prop) end)
+    local real = unwrap_ref(inst)
+    local s = genv.isscriptable(real, prop)
+    if s then
+        local ok, val = pcall(function() return real[prop] end)
+        if ok then return val, false end
+    else
+        local prev = genv.setscriptable(real, prop, true)
+        local ok, val = pcall(function() return real[prop] end)
+        if prev ~= nil then genv.setscriptable(real, prop, prev) end
+        if ok then return val, true end
+    end
+    local ok_a, attr = pcall(function() return real:GetAttribute(prop) end)
     if ok_a and attr ~= nil then return attr, true end
     return nil, true
 end
 genv.sethiddenproperty = function(inst, prop, val)
-    local ok = pcall(function() inst[prop] = val end)
-    if ok then return false end
-    pcall(function() inst:SetAttribute(prop, val) end)
+    local real = unwrap_ref(inst)
+    local s = genv.isscriptable(real, prop)
+    if s then
+        local ok = pcall(function() real[prop] = val end)
+        if ok then return false end
+    else
+        local prev = genv.setscriptable(real, prop, true)
+        local ok = pcall(function() real[prop] = val end)
+        if prev ~= nil then genv.setscriptable(real, prop, prev) end
+        if ok then return true end
+    end
+    pcall(function() real:SetAttribute(prop, val) end)
     return true
+end
+genv.getproperties = function(inst)
+    local real = unwrap_ref(inst)
+    local out = {}
+    if prop_list_n and typeof(real) == "Instance" then
+        for _, name in ipairs(prop_list_n(real, true)) do
+            local ok, v = pcall(function() return real[name] end)
+            if ok then out[name] = v end
+        end
+    end
+    return out
+end
+genv.gethiddenproperties = function(inst)
+    local real = unwrap_ref(inst)
+    local out = {}
+    if prop_list_n and typeof(real) == "Instance" then
+        for _, name in ipairs(prop_list_n(real, false)) do
+            local prev = genv.setscriptable(real, name, true)
+            local ok, v = pcall(function() return real[name] end)
+            if prev ~= nil then genv.setscriptable(real, name, prev) end
+            if ok then out[name] = v end
+        end
+    end
+    return out
 end
 
 local sig_buckets = {}
