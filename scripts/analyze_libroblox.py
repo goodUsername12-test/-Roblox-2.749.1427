@@ -10,7 +10,7 @@ def check_first_insn(objdump_bin: str, so_path: str, va: int, expected_sub: str)
     print(f"CHECK 0x{va:08x} ({expected_sub}): {'OK' if ok else 'FAIL'}")
     return ok
 
-def dump_range(objdump_bin: str, so_path: str, title: str, start: int, stop: int, max_lines: int = 100) -> None:
+def dump_range(objdump_bin: str, so_path: str, title: str, start: int, stop: int, max_lines: int = 90) -> None:
     print(f"=== {title} (0x{start:x}..0x{stop:x}) ===")
     out = subprocess.check_output(
         [objdump_bin, "-d", f"--start-address=0x{start:x}", f"--stop-address=0x{stop:x}", so_path],
@@ -44,27 +44,12 @@ def main():
         sys.exit(1)
 
     if "--find-compiler" in sys.argv[3:]:
-        dump_range(objdump_bin, so_path, "OP_NAMECALL_top", 0x030e2320, 0x030e2450, 80)
-        dump_range(objdump_bin, so_path, "debug_info_body", 0x040a4ec0, 0x040a5180, 140)
-        out = subprocess.check_output(
-            [objdump_bin, "-d", "--start-address=0x02000000", "--stop-address=0x02600000", so_path],
-            stderr=subprocess.STDOUT, text=True)
-        print("=== #0xb1 / #0xb2 xrefs in 0x2000000..0x2600000 ===")
-        cnt = 0
-        for ln in out.splitlines():
-            if "#0xb1]" in ln or "#0xb2]" in ln:
-                print(ln)
-                cnt += 1
-                if cnt >= 40:
-                    break
-        print("=== setFlag candidates (1f46914 in 0x2010000..0x2030000) ===")
-        cnt2 = 0
-        for ln in out.splitlines():
-            if "0x1f46914" in ln or "1f46914" in ln:
-                print(ln)
-                cnt2 += 1
-                if cnt2 >= 30:
-                    break
+        dump_range(objdump_bin, so_path, "OP_NAMECALL_entry", 0x030e2220, 0x030e2330, 75)
+        dump_range(objdump_bin, so_path, "auxgetinfo_236f794", 0x0236f794, 0x0236f9c0, 120)
+        dump_range(objdump_bin, so_path, "prop_b1_24c9840", 0x024c9840, 0x024c9b40, 130)
+        dump_range(objdump_bin, so_path, "prop_b2_252e6c0", 0x0252e6c0, 0x0252e7c0, 60)
+        dump_range(objdump_bin, so_path, "flag_caller_20294a0", 0x020294a0, 0x02029600, 80)
+        dump_range(objdump_bin, so_path, "flag_caller_202a590", 0x0202a590, 0x0202a6e0, 80)
 
 if __name__ == "__main__":
     main()
