@@ -20,6 +20,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <unordered_set>
 #include <vector>
 
 #ifdef __ANDROID__
@@ -2019,8 +2020,6 @@ int unc_debug_getprotos(void* L) {
 }
 
 
-#include <unordered_set>
-
 namespace {
 void collect_gc_objects(void* L, std::uint8_t want_tt_mask, std::vector<std::pair<std::uint8_t, void*>>& out) {
     out.clear();
@@ -2063,7 +2062,6 @@ void collect_gc_objects(void* L, std::uint8_t want_tt_mask, std::vector<std::pai
                 if (!free_blocks.empty() && free_blocks.count(obj_addr)) continue;
                 const std::uint8_t tt = *reinterpret_cast<const std::uint8_t*>(obj_addr);
                 if (tt >= 16u) continue;
-                const std::uint8_t bit = static_cast<std::uint8_t>(1u << (tt & 7u));
                 if (tt == 6 && (want_tt_mask & 1u)) {
                     out.emplace_back(tt, reinterpret_cast<void*>(obj_addr));
                 } else if (tt == 7 && (want_tt_mask & 2u)) {
@@ -2072,7 +2070,6 @@ void collect_gc_objects(void* L, std::uint8_t want_tt_mask, std::vector<std::pai
                 } else if (tt == 9 && (want_tt_mask & 4u)) {
                     out.emplace_back(tt, reinterpret_cast<void*>(obj_addr));
                 }
-                (void)bit;
                 if (out.size() >= 65536u) return;
             }
         }
