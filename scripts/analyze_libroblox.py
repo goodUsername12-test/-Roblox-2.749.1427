@@ -10,7 +10,7 @@ def check_first_insn(objdump_bin: str, so_path: str, va: int, expected_sub: str)
     print(f"CHECK 0x{va:08x} ({expected_sub}): {'OK' if ok else 'FAIL'}")
     return ok
 
-def dump_range(objdump_bin: str, so_path: str, title: str, start: int, stop: int, max_lines: int = 80) -> None:
+def dump_range(objdump_bin: str, so_path: str, title: str, start: int, stop: int, max_lines: int = 90) -> None:
     print(f"=== {title} (0x{start:x}..0x{stop:x}) ===")
     out = subprocess.check_output(
         [objdump_bin, "-d", f"--start-address=0x{start:x}", f"--stop-address=0x{stop:x}", so_path],
@@ -42,24 +42,12 @@ def main():
         sys.exit(1)
 
     if "--find-compiler" in sys.argv[3:]:
-        dump_range(objdump_bin, so_path, "allgcopages_30d9c80", 0x030d9c80, 0x030d9e00, 90)
-        dump_range(objdump_bin, so_path, "allgcopages_30db4c0", 0x030db4c0, 0x030db640, 90)
-        dump_range(objdump_bin, so_path, "OP_NAMECALL_slow", 0x030e2660, 0x030e27c0, 80)
-        dump_range(objdump_bin, so_path, "nativeGetFFlag", 0x02023f48, 0x02024050, 65)
-        dump_range(objdump_bin, so_path, "nativeGetFInt", 0x0202415c, 0x02024240, 60)
-        dump_range(objdump_bin, so_path, "nativeGetFString", 0x02a18ed4, 0x02a19010, 80)
-        dump_range(objdump_bin, so_path, "setFlag_area", 0x02017860, 0x02017b00, 120)
-        out = subprocess.check_output(
-            [objdump_bin, "-d", "--start-address=0x01ba0000", "--stop-address=0x01d20000", so_path],
-            stderr=subprocess.STDOUT, text=True)
-        print("=== #0xb1 xrefs (0x1ba0000..0x1d20000) ===")
-        cnt = 0
-        for ln in out.splitlines():
-            if "#0xb1" in ln:
-                print(ln)
-                cnt += 1
-                if cnt >= 40:
-                    break
+        dump_range(objdump_bin, so_path, "visitpage_30d9b40", 0x030d9b40, 0x030d9c80, 90)
+        dump_range(objdump_bin, so_path, "resume_30e0748", 0x030e0748, 0x030e0920, 120)
+        dump_range(objdump_bin, so_path, "luaV_exec_entry_30e0e00", 0x030e0e00, 0x030e0f60, 100)
+        dump_range(objdump_bin, so_path, "crash_30e8800", 0x030e8800, 0x030e88a0, 50)
+        dump_range(objdump_bin, so_path, "getFInt_inner", 0x02024278, 0x020243a0, 75)
+        dump_range(objdump_bin, so_path, "getFString_inner", 0x023738e8, 0x02373a20, 80)
 
 if __name__ == "__main__":
     main()

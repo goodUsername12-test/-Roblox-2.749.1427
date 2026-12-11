@@ -1492,12 +1492,17 @@ int unc_newcclosure_trampoline(void* L) {
         if (*ci_top < new_top) *ci_top = new_top;
     }
 
-    g_lua.luaD_call(L, base, -1, 1);
-    const std::uint8_t st = *reinterpret_cast<const std::uint8_t*>(L_addr + 0x03);
-    if (st == 1u || st == 6u) {
-        return -1;
+    const int rc = safe_lua_pcall(L, argc, -1);
+    const int top_after = g_lua.lua_gettop(L);
+    if (rc != 0) {
+        if (g_lua.lua_error) {
+            g_lua.lua_error(L);
+            return 0;
+        }
+        g_lua.lua_settop(L, 0);
+        return 0;
     }
-    return g_lua.lua_gettop(L);
+    return top_after;
 }
 
 int unc_newcclosure(void* L) {
@@ -2011,11 +2016,25 @@ void collect_gc_objects(void* L, std::uint8_t want_tt_mask, std::vector<std::pai
     if (!L || !stealth::is_readable_memory(L, 0x80)) return;
     void* global = *reinterpret_cast<void* const*>(reinterpret_cast<std::uintptr_t>(L) + config::kLuaStateGlobalOffset);
     if (!stealth::is_readable_memory(global, config::kGlobalStateAllGcoPagesOffset + sizeof(void*))) return;
-    void* page = *reinterpret_cast<void* const*>(
-        reinterpret_cast<std::uintptr_t>(global) + config::kGlobalStateAllGcoPagesOffset);
+    const auto g_addr = reinterpret_cast<std::uintptr_t>(global);
+
+    std::vector<void*> roots;
+    roots.reserve(10);
+    roots.push_back(*reinterpret_cast<void* const*>(g_addr + config::kGlobalStateAllGcoPagesOffset));
+    if (stealth::is_readable_memory(reinterpret_cast<const void*>(g_addr + 0x4b0u), sizeof(void*))) {
+        roots.push_back(*reinterpret_cast<void* const*>(g_addr + 0x4b0u));
+    }
+    for (std::uintptr_t i = 0; i < 8u; ++i) {
+        const std::uintptr_t off = 0x2dc0u + i * 0x150u + 0x140u;
+        if (stealth::is_readable_memory(reinterpret_cast<const void*>(g_addr + off), sizeof(void*))) {
+            roots.push_back(*reinterpret_cast<void* const*>(g_addr + off));
+        }
+    }
 
     std::unordered_set<std::uintptr_t> visited_pages;
     std::unordered_set<std::uintptr_t> free_blocks;
+    for (void* root_page : roots) {
+    void* page = root_page;
     for (int p_iter = 0; p_iter < 16384 && page; ++p_iter) {
         const auto p_addr = reinterpret_cast<std::uintptr_t>(page);
         if (!visited_pages.insert(p_addr).second) break;
@@ -2059,6 +2078,7 @@ void collect_gc_objects(void* L, std::uint8_t want_tt_mask, std::vector<std::pai
             }
         }
         page = next_page;
+    }
     }
 }
 
