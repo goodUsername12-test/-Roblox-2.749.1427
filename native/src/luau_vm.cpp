@@ -2446,7 +2446,7 @@ std::string read_prop_desc_name(void* cd, void* pd) {
             const char* cs = *reinterpret_cast<const char* const*>(p);
             if (cs && stealth::is_readable_memory(cs, 2)) {
                 std::size_t n = 0;
-                while (n < 128 && stealth::is_readable_memory(cs + n, 1) && cs[n] != ' ') ++n;
+                while (n < 128 && stealth::is_readable_memory(cs + n, 1) && cs[n] != '\0') ++n;
                 if (n > 0 && n < 128) return std::string(cs, n);
             }
         }
