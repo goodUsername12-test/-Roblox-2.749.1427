@@ -44,12 +44,11 @@ def main():
         sys.exit(1)
 
     if "--find-compiler" in sys.argv[3:]:
-        dump_range(objdump_bin, so_path, "funcinfo_236fa30", 0x0236fa30, 0x0236fc20, 110)
-        dump_range(objdump_bin, so_path, "prop_2083e60", 0x02083e60, 0x02083f20, 50)
-        dump_range(objdump_bin, so_path, "prop_236dbb0", 0x0236dbb0, 0x0236dcb0, 70)
-        dump_range(objdump_bin, so_path, "prop_23771e0", 0x023771e0, 0x023772e0, 70)
-        dump_range(objdump_bin, so_path, "setFlag_202a6a0", 0x0202a6a0, 0x0202a8b0, 120)
-        dump_range(objdump_bin, so_path, "flag_202c5a0", 0x0202c5a0, 0x0202c700, 80)
+        dump_range(objdump_bin, so_path, "OP_CALL_30e1298", 0x030e1298, 0x030e1420, 95)
+        dump_range(objdump_bin, so_path, "findPropDesc_21af3d0", 0x021af3d0, 0x021af4d0, 75)
+        dump_range(objdump_bin, so_path, "prop_23774a0", 0x023774a0, 0x023775a0, 65)
+        dump_range(objdump_bin, so_path, "setFlag_202a8e4", 0x0202a8e4, 0x0202aad0, 110)
+        dump_range(objdump_bin, so_path, "dbg_2397864", 0x02397864, 0x02397a40, 110)
 
 if __name__ == "__main__":
     main()

@@ -2600,6 +2600,15 @@ int unc_hookfunction_c_trampoline(void* L) {
         return 0;
     }
     if (argc > 0) g_lua.lua_insert(L, 1);
+    void* entry_nc = *reinterpret_cast<void* const*>(L_addr + config::kLuaStateNamecallOffset);
+    struct HookNcGuard {
+        bool pushed = false;
+        ~HookNcGuard() { if (pushed && !g_nc_stack.empty()) g_nc_stack.pop_back(); }
+    } nc_guard;
+    if (entry_nc) {
+        g_nc_stack.emplace_back(L, entry_nc);
+        nc_guard.pushed = true;
+    }
     if (safe_lua_pcall(L, argc, -1) != 0) {
         if (g_lua.lua_error) {
             g_lua.lua_error(L);
