@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+import re
 import struct
 import subprocess
 import sys
@@ -11,7 +12,7 @@ def check_first_insn(objdump_bin: str, so_path: str, va: int, expected_sub: str)
     print(f"CHECK 0x{va:08x} ({expected_sub}): {'OK' if ok else 'FAIL'}")
     return ok
 
-def dump_range(objdump_bin: str, so_path: str, title: str, start: int, stop: int, max_lines: int = 80) -> None:
+def dump_range(objdump_bin: str, so_path: str, title: str, start: int, stop: int, max_lines: int = 65) -> None:
     print(f"=== {title} (0x{start:x}..0x{stop:x}) ===")
     out = subprocess.check_output(
         [objdump_bin, "-d", f"--start-address=0x{start:x}", f"--stop-address=0x{stop:x}", so_path],
@@ -77,11 +78,42 @@ def main():
         sys.exit(1)
 
     if "--find-compiler" in sys.argv[3:]:
-        dump_range(objdump_bin, so_path, "luaD_call_tail_2324970", 0x02324970, 0x02324a60, 60)
-        dump_range(objdump_bin, so_path, "OP_CALL_alt_30e1540", 0x030e1540, 0x030e1640, 65)
-        dump_range(objdump_bin, so_path, "luaV_gettable_2226700", 0x02226700, 0x02226880, 95)
         raw = open(so_path, "rb").read()
-        find_xrefs(raw, 0x01b7a000, 0x03200000, [b"Bytecode\x00", b"Source\x00", b"OnInvoke\x00"])
+        # 1. RELA relocations for Luau VM jump table 0x0638c3d0..0x0638c670
+        readelf_bin = objdump_bin.replace("llvm-objdump", "llvm-readelf")
+        rel_out = subprocess.check_output([readelf_bin, "-r", so_path], stderr=subprocess.STDOUT, text=True)
+        jt = {}
+        for ln in rel_out.splitlines():
+            m = re.match(r"^\s*([0-9a-fA-F]+)\s+\S+\s+\S+\s+([0-9a-fA-F]+)?\s*(?:\+\s*)?(0x[0-9a-fA-F]+|[0-9a-fA-F]+)?", ln)
+            if not m:
+                continue
+            off = int(m.group(1), 16)
+            if 0x0638c3d0 <= off < 0x0638c670 and (off - 0x0638c3d0) % 8 == 0:
+                idx = (off - 0x0638c3d0) // 8
+                # R_AARCH64_RELATIVE addend at end of line
+                m2 = re.search(r"(?:^|\s)([0-9a-fA-F]{6,10})\s*$", ln)
+                if m2:
+                    jt[idx] = int(m2.group(1), 16)
+        print("=== Luau opcode jump table (RELA) ===")
+        for idx in sorted(jt):
+            if idx <= 30 or idx >= 60:
+                print(f"  op {idx:2d}: 0x{jt[idx]:08x}")
+
+        dump_range(objdump_bin, so_path, "OP_CALL_cont_30e27c0", 0x030e27c0, 0x030e2920, 75)
+        if 15 in jt:
+            dump_range(objdump_bin, so_path, f"op15_0x{jt[15]:x}", jt[15], jt[15] + 0x160, 65)
+        if 16 in jt:
+            dump_range(objdump_bin, so_path, f"op16_0x{jt[16]:x}", jt[16], jt[16] + 0x160, 65)
+        dump_range(objdump_bin, so_path, "luaE_newthread_2303cd4", 0x02303cd4, 0x02303ea0, 85)
+        dump_range(objdump_bin, so_path, "safeenv_230def8", 0x0230def8, 0x0230df80, 35)
+        dump_range(objdump_bin, so_path, "setinfo_2397864", 0x02397864, 0x02397a00, 60)
+        dump_range(objdump_bin, so_path, "Source_2318580", 0x02318580, 0x02318700, 65)
+        dump_range(objdump_bin, so_path, "OnInvoke_1ca3110", 0x01ca3110, 0x01ca3250, 55)
+        dump_range(objdump_bin, so_path, "OnInvoke_1cc4f30", 0x01cc4f30, 0x01cc5070, 55)
+        find_xrefs(raw, 0x01b7a000, 0x03200000, [
+            b"OnClientInvoke\x00", b"OnServerInvoke\x00", b"ProtectedString\x00",
+            b"safeenv\x00", b"SetFFlag\x00", b"setfflag\x00",
+        ])
 
 if __name__ == "__main__":
     main()
