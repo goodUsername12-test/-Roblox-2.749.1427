@@ -12,7 +12,7 @@ def check_first_insn(objdump_bin: str, so_path: str, va: int, expected_sub: str)
     print(f"CHECK 0x{va:08x} ({expected_sub}): {'OK' if ok else 'FAIL'}")
     return ok
 
-def dump_range(objdump_bin: str, so_path: str, title: str, start: int, stop: int, max_lines: int = 65) -> None:
+def dump_range(objdump_bin: str, so_path: str, title: str, start: int, stop: int, max_lines: int = 75) -> None:
     print(f"=== {title} (0x{start:x}..0x{stop:x}) ===")
     out = subprocess.check_output(
         [objdump_bin, "-d", f"--start-address=0x{start:x}", f"--stop-address=0x{stop:x}", so_path],
@@ -21,36 +21,63 @@ def dump_range(objdump_bin: str, so_path: str, title: str, start: int, stop: int
     for ln in lines[:max_lines]:
         print(ln)
 
-def find_xrefs(raw: bytes, text_start: int, text_end: int, needles: list[bytes]) -> None:
-    targets = {}
-    for s in needles:
-        pos, hits = 0, []
-        while len(hits) < 3:
-            idx = raw.find(s, pos)
-            if idx < 0: break
-            hits.append(idx); pos = idx + 1
-        targets[s.decode('ascii', 'replace')] = hits
-    page_map = {}
-    for name, offs in targets.items():
-        for off in offs:
-            page_map.setdefault(off & ~0xFFF, []).append((name, off))
-    found = {k: [] for k in targets}
-    for pc in range(text_start, text_end - 8, 4):
-        insn = struct.unpack_from("<I", raw, pc)[0]
-        if (insn & 0x9F000000) == 0x90000000:
-            rd = insn & 0x1F
-            imm = (((insn >> 5) & 0x7FFFF) << 2) | ((insn >> 29) & 0x3)
-            if imm & 0x100000: imm -= 0x200000
-            page = (pc & ~0xFFF) + (imm << 12)
-            if page in page_map:
-                nxt = struct.unpack_from("<I", raw, pc + 4)[0]
-                if (nxt & 0xFFC00000) == 0x91000000 and ((nxt >> 5) & 0x1F) == rd:
-                    addr = page + ((nxt >> 10) & 0xFFF)
-                    for name, off in page_map[page]:
-                        if addr == off and len(found[name]) < 8:
-                            found[name].append(hex(pc))
-    for k, v in found.items():
-        print(f"XREF {k!r}: {v}")
+def dump_vtable(raw: bytes, va_base: int, count: int, title: str) -> list[int]:
+    # Map VA -> file offset using ELF PT_LOAD
+    e_phoff = struct.unpack_from("<Q", raw, 32)[0]
+    e_phentsize, e_phnum = struct.unpack_from("<HH", raw, 54)
+    def va_to_off(va: int) -> int | None:
+        for i in range(e_phnum):
+            o = e_phoff + i * e_phentsize
+            p_type, _, p_offset, p_vaddr, _, p_filesz, p_memsz, _ = struct.unpack_from("<IIQQQQQQ", raw, o)
+            if p_type == 1 and p_vaddr <= va < p_vaddr + p_filesz:
+                return p_offset + (va - p_vaddr)
+        return None
+    # Also parse .rela.dyn and .relr.dyn for relocated pointers
+    e_shoff = struct.unpack_from("<Q", raw, 40)[0]
+    e_shentsize, e_shnum, e_shstrndx = struct.unpack_from("<HHH", raw, 58)
+    shstr_off = struct.unpack_from("<Q", raw, e_shoff + e_shstrndx * e_shentsize + 24)[0]
+    shstr_sz = struct.unpack_from("<Q", raw, e_shoff + e_shstrndx * e_shentsize + 32)[0]
+    shstr = raw[shstr_off:shstr_off + shstr_sz]
+    reloc_map: dict[int, int] = {}
+    for i in range(e_shnum):
+        so = e_shoff + i * e_shentsize
+        sh_name, sh_type, _, _, sh_offset, sh_size, _, _, _, _ = struct.unpack_from("<IIQQQQIIQQ", raw, so)
+        name = shstr[sh_name:shstr.find(b"\x00", sh_name)].decode("ascii", "replace")
+        if name == ".rela.dyn":
+            for pos in range(sh_offset, sh_offset + sh_size, 24):
+                r_off, r_info, r_add = struct.unpack_from("<QQq", raw, pos)
+                if (r_info & 0xffffffff) == 1027:  # R_AARCH64_RELATIVE
+                    reloc_map[r_off] = r_add
+        elif name == ".relr.dyn" or sh_type == 19:
+            where = 0
+            for pos in range(sh_offset, sh_offset + sh_size, 8):
+                entry = struct.unpack_from("<Q", raw, pos)[0]
+                if (entry & 1) == 0:
+                    where = entry
+                    fo = va_to_off(where)
+                    if fo is not None:
+                        reloc_map[where] = struct.unpack_from("<Q", raw, fo)[0]
+                    where += 8
+                else:
+                    bits = entry >> 1
+                    for b in range(63):
+                        if bits & (1 << b):
+                            addr = where + b * 8
+                            fo = va_to_off(addr)
+                            if fo is not None:
+                                reloc_map[addr] = struct.unpack_from("<Q", raw, fo)[0]
+                    where += 63 * 8
+    print(f"=== {title} @ 0x{va_base:x} ===")
+    ptrs = []
+    for i in range(count):
+        va = va_base + i * 8
+        val = reloc_map.get(va)
+        if val is None:
+            fo = va_to_off(va)
+            val = struct.unpack_from("<Q", raw, fo)[0] if fo is not None else 0
+        ptrs.append(val)
+        print(f"  [{i:2d} +0x{i*8:02x}]: 0x{val:08x}")
+    return ptrs
 
 def main():
     so_path, objdump_bin = sys.argv[1], sys.argv[2]
@@ -79,41 +106,19 @@ def main():
 
     if "--find-compiler" in sys.argv[3:]:
         raw = open(so_path, "rb").read()
-        # 1. RELA relocations for Luau VM jump table 0x0638c3d0..0x0638c670
-        readelf_bin = objdump_bin.replace("llvm-objdump", "llvm-readelf")
-        rel_out = subprocess.check_output([readelf_bin, "-r", so_path], stderr=subprocess.STDOUT, text=True)
-        jt = {}
-        for ln in rel_out.splitlines():
-            m = re.match(r"^\s*([0-9a-fA-F]+)\s+\S+\s+\S+\s+([0-9a-fA-F]+)?\s*(?:\+\s*)?(0x[0-9a-fA-F]+|[0-9a-fA-F]+)?", ln)
-            if not m:
-                continue
-            off = int(m.group(1), 16)
-            if 0x0638c3d0 <= off < 0x0638c670 and (off - 0x0638c3d0) % 8 == 0:
-                idx = (off - 0x0638c3d0) // 8
-                # R_AARCH64_RELATIVE addend at end of line
-                m2 = re.search(r"(?:^|\s)([0-9a-fA-F]{6,10})\s*$", ln)
-                if m2:
-                    jt[idx] = int(m2.group(1), 16)
-        print("=== Luau opcode jump table (RELA) ===")
-        for idx in sorted(jt):
-            if idx <= 30 or idx >= 60:
-                print(f"  op {idx:2d}: 0x{jt[idx]:08x}")
-
-        dump_range(objdump_bin, so_path, "OP_CALL_cont_30e27c0", 0x030e27c0, 0x030e2920, 75)
-        if 15 in jt:
-            dump_range(objdump_bin, so_path, f"op15_0x{jt[15]:x}", jt[15], jt[15] + 0x160, 65)
-        if 16 in jt:
-            dump_range(objdump_bin, so_path, f"op16_0x{jt[16]:x}", jt[16], jt[16] + 0x160, 65)
-        dump_range(objdump_bin, so_path, "luaE_newthread_2303cd4", 0x02303cd4, 0x02303ea0, 85)
-        dump_range(objdump_bin, so_path, "safeenv_230def8", 0x0230def8, 0x0230df80, 35)
-        dump_range(objdump_bin, so_path, "setinfo_2397864", 0x02397864, 0x02397a00, 60)
-        dump_range(objdump_bin, so_path, "Source_2318580", 0x02318580, 0x02318700, 65)
-        dump_range(objdump_bin, so_path, "OnInvoke_1ca3110", 0x01ca3110, 0x01ca3250, 55)
-        dump_range(objdump_bin, so_path, "OnInvoke_1cc4f30", 0x01cc4f30, 0x01cc5070, 55)
-        find_xrefs(raw, 0x01b7a000, 0x03200000, [
-            b"OnClientInvoke\x00", b"OnServerInvoke\x00", b"ProtectedString\x00",
-            b"safeenv\x00", b"SetFFlag\x00", b"setfflag\x00",
-        ])
+        jt = dump_vtable(raw, 0x0638c3d0, 83, "Luau_opcode_table")
+        if len(jt) > 16:
+            dump_range(objdump_bin, so_path, f"OP_GETTABLEKS_op15_0x{jt[15]:x}", jt[15], jt[15] + 0x160, 75)
+            dump_range(objdump_bin, so_path, f"OP_SETTABLEKS_op16_0x{jt[16]:x}", jt[16], jt[16] + 0x160, 75)
+        dump_range(objdump_bin, so_path, "OP_YIELD_30e6c00", 0x030e6c00, 0x030e6dc0, 75)
+        dump_range(objdump_bin, so_path, "luaM_newgco_2224ac8", 0x02224ac8, 0x02224ba0, 45)
+        cb_vt = dump_vtable(raw, 0x06626fc0, 12, "OnInvoke_CallbackDesc_vtable")
+        dump_range(objdump_bin, so_path, "OnInvoke_init_1ca782c", 0x01ca782c, 0x01ca7960, 55)
+        if len(cb_vt) > 6 and cb_vt[5]:
+            dump_range(objdump_bin, so_path, f"cb_vt5_0x{cb_vt[5]:x}", cb_vt[5], cb_vt[5] + 0xc0, 35)
+        dump_range(objdump_bin, so_path, "LocalScript_Source_1cb8e80", 0x01cb8e80, 0x01cb8fa0, 50)
+        dump_range(objdump_bin, so_path, "Script_Bytecode_1cdaa80", 0x01cdaa80, 0x01cdaba0, 50)
+        dump_range(objdump_bin, so_path, "Flag_set_1f47324", 0x01f47324, 0x01f47480, 50)
 
 if __name__ == "__main__":
     main()
